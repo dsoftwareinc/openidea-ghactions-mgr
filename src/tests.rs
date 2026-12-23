@@ -403,6 +403,24 @@ fn opens_pages_on_github() {
     assert_eq!(session.url(Some("note:run:1")), None);
 }
 
+/// Setting a timer again replaces it, so frequent drawing would put off reading the answers for ever.
+#[test]
+fn drawing_does_not_put_off_reading_the_answers() {
+    let mut ide = Ide::new();
+    ide.draw();
+    host::cancel_schedule("poll:0");
+    ide.draw();
+    assert!(
+        !ide.mock.timers().contains_key("poll:0"),
+        "the timer was set again"
+    );
+
+    // A timer ends with the window that set it: one that is long overdue is set again.
+    ide.plugin.sessions[0].poll_due = Some(now() - 60_000);
+    ide.draw();
+    assert!(ide.mock.timers().contains_key("poll:0"));
+}
+
 #[test]
 fn a_timer_after_the_plugin_was_reclaimed_draws_again() {
     let mut ide = Ide::loaded();

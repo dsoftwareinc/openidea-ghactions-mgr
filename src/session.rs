@@ -61,6 +61,8 @@ pub struct Session {
     expanded: BTreeSet<String>,
     pub queue: VecDeque<Request>,
     pub running: Vec<Running>,
+    /// When the timer that reads the answers fires, while one is set.
+    pub poll_due: Option<Millis>,
     /// The view was drawn since the last automatic refresh, so someone may be looking at it.
     pub drawn: bool,
     /// Automatic refresh stopped, because the view is hidden.
@@ -80,6 +82,7 @@ impl Session {
             expanded: BTreeSet::new(),
             queue: VecDeque::new(),
             running: Vec::new(),
+            poll_due: None,
             drawn: true,
             asleep: false,
             runs_shown,

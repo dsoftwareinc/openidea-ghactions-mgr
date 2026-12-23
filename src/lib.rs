@@ -22,6 +22,7 @@ use session::Session;
 const VIEW: &str = "runs";
 /// The shortest timer the IDE accepts.
 const POLL_MS: u32 = 250;
+const POLL_LOST_MS: Millis = 5_000;
 /// The IDE lets a plugin keep 8 processes running.
 const MAX_PROCESSES: usize = 6;
 
@@ -79,7 +80,15 @@ impl GhActions {
                 }
             }
         }
-        if self.sessions[index].busy() {
+        // Setting a timer again replaces it: drawing often must not put it off. One that is overdue was lost, as a
+        // timer ends with the window that set it.
+        let session = &mut self.sessions[index];
+        if session.busy()
+            && session
+                .poll_due
+                .is_none_or(|due| now() > due + POLL_LOST_MS)
+        {
+            session.poll_due = Some(now() + Millis::from(POLL_MS));
             schedule(&format!("poll:{index}"), POLL_MS);
         }
         if failed {
@@ -90,6 +99,7 @@ impl GhActions {
     /// Reads the answers that came in.
     fn poll(&mut self, index: usize, project: &Project) {
         let session = &mut self.sessions[index];
+        session.poll_due = None;
         let mut answered = false;
         for mut running in std::mem::take(&mut session.running) {
             match running.poll(now()) {
