@@ -22,6 +22,20 @@
   .icon { flex: none; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; }
   .icon svg { width: 16px; height: 16px; }
   .icon[data-icon=checkmark] svg, .icon[data-icon=watch] svg { width: 13px; height: 13px; }
+  #filters { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px 6px; border-bottom: 1px solid var(--openidea-border); flex: none; }
+  #filters button { background: none; border: 0; border-radius: 4px; font: inherit; color: var(--openidea-fg-muted); padding: 2px 6px; cursor: pointer; max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #filters button:hover, #filters button[aria-expanded=true] { background: var(--openidea-bg-hover); }
+  #filters button.set { color: var(--openidea-fg); }
+  #filters button::after { content: " ▾"; }
+  #filters button.clear::after { content: none; }
+  .outdated { opacity: 0.5; }
+  #options { position: fixed; z-index: 2; display: flex; flex-direction: column; width: 260px; max-width: 95vw; max-height: 80vh; background: var(--openidea-bg-elevated, var(--openidea-bg)); border: 1px solid var(--openidea-border); border-radius: 6px; padding: 4px; box-shadow: 0 4px 16px rgb(0 0 0 / 0.3); }
+  #options input { font: inherit; color: var(--openidea-fg); background: var(--openidea-bg); border: 1px solid var(--openidea-border); border-radius: 4px; padding: 3px 6px; margin-bottom: 4px; }
+  #options .scroll { flex: 0 1 auto; }
+  #options .message { padding: 8px; }
+  #options button { display: block; width: 100%; background: none; border: 0; border-radius: 4px; font: inherit; color: var(--openidea-fg); padding: 3px 8px; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #options button:hover, #options button:focus { background: var(--openidea-bg-selected); outline: none; }
+  #options button[aria-checked=true]::after { content: " ✓"; }
   .message { color: var(--openidea-fg-muted); padding: 16px; text-align: center; margin: auto; white-space: pre-wrap; }
   .tabs { flex: none; display: flex; align-items: center; border-bottom: 1px solid var(--openidea-border); padding: 0 4px; min-height: 28px; }
   .tabs button { font: inherit; color: var(--openidea-fg); background: none; border: 0; border-bottom: 2px solid transparent; padding: 5px 9px; white-space: nowrap; }
@@ -30,6 +44,7 @@
   .count { color: var(--openidea-fg-muted); margin-left: 4px; }
   .spacer { flex: 1; min-width: 8px; }
   .link { color: var(--openidea-link); background: none; border: 0; font: inherit; cursor: pointer; padding: 2px 4px; white-space: nowrap; }
+  .link.all { display: block; margin: 0 auto; }
   .link:hover { text-decoration: underline; }
   summary { list-style: none; }
   summary::before { content: "▸"; width: 10px; color: var(--openidea-fg-muted); }
@@ -58,10 +73,11 @@
 <div id="repos" class="tabs" role="tablist" aria-label="Repositories" hidden></div>
 <div id="main">
 <div id="message" class="message"></div>
-<div id="runs" class="pane" hidden><div class="scroll" role="listbox" aria-label="Workflow runs"></div></div>
+<div id="runs" class="pane" hidden><div id="filters" role="toolbar" aria-label="Filters"></div><div class="scroll" role="listbox" aria-label="Workflow runs"></div></div>
 <div class="bar" data-for="runs" hidden></div>
 <div id="run" class="pane" hidden></div>
 </div>
+<div id="options" hidden></div>
 <div id="menu" hidden><button>Open on GitHub</button></div>
 <script>
 "use strict";
@@ -153,6 +169,124 @@ $("#run").append(
   el("div", { className: "scroll", data: { tab: "artifacts" } }),
   el("div", { className: "scroll", data: { tab: "info" } }));
 
+// --- filters: which runs GitHub is asked for
+
+const words = (text) => { const t = text.replaceAll("_", " "); return t[0].toUpperCase() + t.slice(1); };
+const choices = (names) => names.map((name) => ({ label: words(name), value: name }));
+const QUICK = [
+  { label: "Current branch", value: { branch: "own" } },
+  { label: "Started by me", value: { actor: "own" } },
+  { label: "In progress", value: { status: "in_progress" } },
+  { label: "All runs", value: {} },
+];
+/** `values`: what is known without asking GitHub. `own`: what stands for the user's own. `typed`: takes any name. */
+const FIELDS = {
+  workflow: { name: "Workflow" },
+  branch: { name: "Branch", own: "Current branch", typed: true },
+  actor: { name: "Actor", own: "Me", typed: true },
+  status: { name: "Status", values: choices(["queued", "in_progress", "waiting", "pending", "action_required", "success", "failure", "cancelled", "skipped", "timed_out", "neutral", "stale"]) },
+  event: { name: "Event", values: choices(["push", "pull_request", "pull_request_target", "release", "schedule", "workflow_dispatch"]) },
+};
+
+/** The parts that are set, in one order, to compare filters. */
+const compact = (filter) => Object.fromEntries(Object.keys(FIELDS).filter((f) => filter[f] != null).map((f) => [f, filter[f]]));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const setFilter = (filter) => post({ op: "filter", filter: compact(filter) });
+
+function chosen(field, value) {
+  if (value === "own" && FIELDS[field].own) return field === "branch" && state.branch ? `${state.branch} (current)` : FIELDS[field].own;
+  return value.name ?? value.named ?? words(value);
+}
+
+function drawFilters() {
+  const filter = compact(state.filter);
+  update($("#filters"), [filter, state.branch, open?.field], () => [
+    filterButton("quick", "Show", false),
+    ...Object.entries(FIELDS).map(([field, { name }]) =>
+      filterButton(field, filter[field] ? `${name}: ${chosen(field, filter[field])}` : name, !!filter[field])),
+    same(filter, {}) ? null : el("button", { className: "clear", textContent: "✕", title: "Show all runs", data: { key: "clear" }, attrs: { "aria-label": "Show all runs" }, onclick: () => setFilter({}) }),
+  ].filter(Boolean));
+}
+
+const filterButton = (field, text, set) => el("button", {
+  className: set ? "set" : "",
+  textContent: text,
+  title: text,
+  data: { key: field },
+  attrs: { "aria-haspopup": "menu", "aria-expanded": String(open?.field === field) },
+  onclick: (e) => { e.stopPropagation(); if (open?.field === field) closeOptions(); else openOptions(field); },
+});
+
+/** The open menu: its field, and what GitHub says it offers. */
+let open = null;
+const MOST = 200;
+
+function openOptions(field) {
+  const { values, own } = FIELDS[field] ?? { values: QUICK };
+  open = { field, offer: values ? { items: values } : { message: "Loading…" } };
+  const search = el("input", { type: "text", placeholder: "Search", oninput: drawOptions, attrs: { "aria-label": "Search" } });
+  search.hidden = !!values;
+  $("#options").replaceChildren(search, el("div", { className: "scroll", attrs: { role: "menu" } }));
+  $("#options").hidden = false;
+  drawFilters();
+  drawOptions();
+  const at = $(`#filters [data-key=${field}]`).getBoundingClientRect();
+  const box = $("#options");
+  box.style.left = Math.max(0, Math.min(at.left, innerWidth - box.offsetWidth)) + "px";
+  box.style.top = at.bottom + "px";
+  box.style.maxHeight = innerHeight - at.bottom - 4 + "px";
+  (values ? $("button", box) : search).focus();
+  if (!values) post({ op: "values", field });
+}
+
+function closeOptions() {
+  if (!open) return;
+  const { field } = open;
+  open = null;
+  const had = $("#options").contains(document.activeElement);
+  $("#options").hidden = true;
+  drawFilters();
+  if (had) $(`#filters [data-key=${field}]`).focus();
+}
+
+function drawOptions() {
+  if (!open) return;
+  const { field, offer } = open;
+  const { own, typed, name } = FIELDS[field] ?? {};
+  const now = compact(state.filter);
+  const text = $("#options input").value.trim();
+  const items = offer.items ?? [];
+  const found = items.filter((i) => i.label.toLowerCase().includes(text.toLowerCase()));
+  const pick = (label, value) => el("button", {
+    textContent: label,
+    title: label,
+    attrs: { role: "menuitemradio", "aria-checked": String(name ? same(value ?? null, now[field] ?? null) : same(value, now)) },
+    onclick: () => { closeOptions(); setFilter(name ? { ...now, [field]: value } : value); },
+  });
+  $("#options .scroll").replaceChildren(...[
+    name && !text ? pick("Any", null) : null,
+    own && !text ? pick(own, "own") : null,
+    ...found.slice(0, MOST).map((i) => pick(i.label, i.value)),
+    // One that isn't listed: a deleted branch, a former collaborator.
+    typed && text && !items.some((i) => i.label === text) ? pick(`Use “${text}”`, { named: text }) : null,
+    offer.message ? el("div", { className: "message", textContent: offer.message }) : null,
+    found.length > MOST ? el("div", { className: "message", textContent: `${found.length - MOST} more: type a part of the name.` }) : null,
+    !offer.message && !found.length && !typed ? el("div", { className: "message", textContent: "Nothing found." }) : null,
+  ].filter(Boolean));
+}
+
+$("#options").addEventListener("click", (e) => e.stopPropagation());
+$("#options").addEventListener("keydown", (e) => {
+  const all = [...document.querySelectorAll("#options .scroll button")];
+  const at = all.indexOf(document.activeElement);
+  if (e.key === "ArrowDown") (all[at + 1] ?? all[0])?.focus();
+  else if (e.key === "ArrowUp") (all[at - 1] ?? ($("#options input").hidden ? all.at(-1) : $("#options input")))?.focus();
+  else if (e.key === "Enter" && at < 0) { if ($("#options input").value.trim()) all[0]?.click(); }
+  else if (e.key === "Escape") closeOptions();
+  else return;
+  e.preventDefault();
+});
+
 function draw() {
   if (!state) return;
   const { run, job, message } = state;
@@ -165,10 +299,20 @@ function draw() {
     attrs: { role: "tab", "aria-selected": String(tab.id === state.repo) },
     onclick: () => { if (tab.id !== state.repo) post({ op: "repo", id: tab.id }); },
   })));
-  $("#message").hidden = !!state.runs.length;
+  // The filters are there as soon as the repository is known, also when no run matches.
+  const known = !!state.filter;
+  $("#message").hidden = known;
   $("#message").textContent = message ?? "";
-  for (const e of document.querySelectorAll("#runs, .bar[data-for=runs], #run")) e.hidden = !state.runs.length;
-  list($("#runs .scroll"), state.runs, run?.id, selectRun);
+  for (const e of document.querySelectorAll("#runs, .bar[data-for=runs], #run")) e.hidden = !known;
+  if (!known) return;
+  drawFilters();
+  const listed = $("#runs .scroll");
+  listed.classList.toggle("outdated", state.outdated);
+  if (state.runs.length) list(listed, state.runs, run?.id, selectRun);
+  else update(listed, [message, state.outdated, same(compact(state.filter), {})], () => [
+    el("div", { className: "message", textContent: message ?? "" }),
+    !state.outdated && !same(compact(state.filter), {}) ? el("button", { className: "link all", textContent: "Show all runs", onclick: () => setFilter({}) }) : null,
+  ].filter(Boolean));
 
   const pane = $("#run");
   pane.classList.toggle("split", !!job);
@@ -179,7 +323,7 @@ function draw() {
   if (!run) {
     tabs.run = "jobs";
     for (const e of pane.querySelectorAll(":scope > [data-tab]")) e.hidden = e.dataset.tab !== "jobs";
-    section(jobs, { message: "Select a workflow run to see its jobs." });
+    section(jobs, { message: state.runs.length ? "Select a workflow run to see its jobs." : "" });
     return;
   }
   tabStrip("run", strip, [["jobs", "Jobs", run.jobs.items?.length], ["artifacts", "Artifacts", run.artifacts.items?.length], ["info", "Run"]]);
@@ -263,9 +407,16 @@ function selectJob(id) {
 openidea.onMessage((text) => {
   const message = JSON.parse(text);
   if (message.root !== root) return;
+  if (message.type === "values") {
+    if (open?.field === message.field) { open.offer = message; drawOptions(); }
+    return;
+  }
   if (message.type === "log") log = message;
   else {
-    if (state && state.repo !== message.repo) for (const box of document.querySelectorAll(".scroll")) box.scrollTop = 0;
+    if (state && state.repo !== message.repo) {
+      closeOptions();
+      for (const box of document.querySelectorAll(".scroll")) box.scrollTop = 0;
+    }
     state = message;
     const selected = selection();
     // The plugin forgets everything when it was idle for long: tell it again, once what was selected is listed.
@@ -299,7 +450,7 @@ document.addEventListener("contextmenu", (e) => {
   menu.firstElementChild.onclick = () => post({ op: "open", key });
   menu.firstElementChild.focus();
 });
-for (const event of ["click", "blur"]) addEventListener(event, () => { menu.hidden = true; });
+for (const event of ["click", "blur"]) addEventListener(event, () => { menu.hidden = true; closeOptions(); });
 addEventListener("keydown", (e) => { if (e.key === "Escape") menu.hidden = true; });
 
 for (const bar of document.querySelectorAll(".bar")) {

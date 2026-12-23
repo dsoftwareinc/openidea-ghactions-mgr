@@ -3,6 +3,9 @@
 ### 🚀 Features
 
 - A tab per repository, for projects with several
+- Filters by workflow, branch, actor, status and event, kept for each repository
+- The list now starts with the runs of the current branch, and follows checkouts. The setting *Runs to list in a
+  repository that has no filter of its own yet* brings back all runs
 - Selecting a run lists its jobs on the right, with tabs for its artifacts and details. A job opens below them
 - *Artifacts* tab: name, size and expiry of a run's artifacts. *Download* fetches one with the browser
 - *Annotations* tab of a job: errors first, and a click opens the file at the line

@@ -6,6 +6,8 @@
 use openidea_plugin::Error;
 use serde::Deserialize;
 
+use crate::filter::{Field, Filter};
+
 const HTML: &str = include_str!("page.html");
 
 macro_rules! icons {
@@ -35,6 +37,14 @@ const ICONS: [(&str, &str); 12] = icons![
 pub enum Message {
     /// The page was loaded, and shows nothing yet.
     Ready,
+    /// List other runs.
+    Filter {
+        filter: Filter,
+    },
+    /// Send what a filter offers: its menu was opened.
+    Values {
+        field: Field,
+    },
     /// Show another repository, by its address.
     Repo {
         id: String,

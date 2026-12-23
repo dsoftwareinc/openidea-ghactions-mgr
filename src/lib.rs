@@ -3,6 +3,7 @@
 //! `repos` finds a project's repositories, `session` holds what is known about one, `page` is the HTML that shows it, `gh` runs the GitHub
 //! CLI in the background, and this file connects them to the IDE's calls: views, commands and timers.
 
+mod filter;
 mod gh;
 mod joblog;
 mod model;
@@ -18,7 +19,8 @@ use openidea_plugin::{
     Error, Event, EventKind, Invocation, NotificationLevel, Plugin, RepositoryInfo, register_plugin,
 };
 
-use gh::{HostSpawner, Running, Spawner, host_error};
+use filter::{Filter, Head};
+use gh::{HostSpawner, Request, Running, Spawner, host_error};
 use model::{Millis, Repo};
 use repos::Found;
 use serde_json::{Value, json};
@@ -84,7 +86,8 @@ impl GhActions {
     /// Finds the project's repositories.
     fn discover(&mut self, at: usize, project: &Project) {
         let root = self.projects[at].root.clone();
-        let mut found = repos::find(&git_repositories(project, &root));
+        let clones = git_repositories(project, &root);
+        let mut found = repos::find(&clones);
         if found.is_empty() {
             // `gh` says what is missing, or finds what the IDE may not tell.
             found.push(Found {
@@ -107,7 +110,10 @@ impl GhActions {
         }
         self.projects[at].sessions = sessions.clone();
         for index in sessions {
-            self.sessions[index].identify();
+            let session = &mut self.sessions[index];
+            let clone = clones.iter().find(|c| c.root == session.dir);
+            session.set_head(clone.map_or(Head::Unknown, Head::of));
+            session.identify();
             self.pump(index, project);
         }
     }
@@ -163,11 +169,25 @@ impl GhActions {
         Ok(())
     }
 
+    /// Reads the branch again, as the IDE may not be allowed to tell when it changes.
+    fn follow_checkout(&mut self, index: usize, project: &Project) {
+        let session = &mut self.sessions[index];
+        if let Some(info) = git_repository(project, &session.root, &session.dir) {
+            session.set_head(Head::of(&info));
+        }
+    }
+
     /// Refreshes a repository that is on screen.
     fn load(&mut self, index: usize, project: &Project, by_hand: bool) {
         let session = &mut self.sessions[index];
         session.asleep = false;
         session.runs_shown = runs_shown();
+        if let Some(repo) = session.repo()
+            && session.filter().is_none()
+        {
+            let filter = stored_filter(repo, session.head());
+            session.set_filter(filter);
+        }
         session.refresh(by_hand);
         self.pump(index, project);
     }
@@ -180,9 +200,10 @@ impl GhActions {
             && let Some(request) = self.sessions[index].queue.pop_front()
         {
             let session = &mut self.sessions[index];
+            let clone = session.clone_dir().filter(|_| request == Request::Repo);
             match self
                 .spawner
-                .spawn(&request.args(session.repo()), session.clone_dir(), project)
+                .spawn(&request.args(session.repo()), clone, project)
             {
                 Ok(proc) => {
                     session.running.push(Running::new(request, proc, now()));
@@ -249,6 +270,7 @@ impl GhActions {
             return;
         }
         if std::mem::take(&mut self.sessions[index].drawn) {
+            self.follow_checkout(index, project);
             self.load(index, project, false);
         } else {
             self.sessions[index].asleep = true;
@@ -300,6 +322,16 @@ impl GhActions {
         let session = &mut self.sessions[index];
         match message {
             page::Message::Ready => session.forget_page(),
+            page::Message::Filter { filter } => {
+                if let Some(repo) = session.repo()
+                    && let Ok(text) = serde_json::to_string(&filter)
+                {
+                    // Without the permission it is forgotten when the plugin stops.
+                    let _ = host::storage::set(&filter_key(repo), &text);
+                }
+                session.set_filter(filter);
+            }
+            page::Message::Values { field } => session.need_values(field),
             page::Message::Repo { id } => return self.choose(ctx, id),
             page::Message::Run { id } => session.select_run(id),
             page::Message::Job { id } => {
@@ -336,7 +368,8 @@ impl GhActions {
         state["repo"] = json!(self.sessions[index].repo().map(|r| &r.url));
         state["tabs"] = self.tab_rows(index);
         let log = self.sessions[index].take_log(now());
-        for message in [Some(state), log].into_iter().flatten() {
+        let values = self.sessions[index].take_values();
+        for message in [Some(state), log, values].into_iter().flatten() {
             if let Err(e) = host::post_view_message(VIEW, &message.to_string()) {
                 host::log(openidea_plugin::LogLevel::Error, &format!("page: {e}"));
             }
@@ -470,12 +503,30 @@ impl Views for GhActions {
 /// The project's Git repositories: none when the IDE may not tell.
 fn git_repositories(project: &Project, root: &str) -> Vec<RepositoryInfo> {
     let roots = project.vcs_roots().unwrap_or_default();
-    // Only paths in the project can be asked about, and it may be a folder of a larger repository.
-    let info = |dir: &String| project.vcs_repository_at(repos::inside(dir, root).unwrap_or("."));
     roots
         .iter()
-        .filter_map(|dir| info(dir).ok().flatten())
+        .filter_map(|dir| git_repository(project, root, dir))
         .collect()
+}
+
+fn git_repository(project: &Project, root: &str, dir: &str) -> Option<RepositoryInfo> {
+    // Only paths in the project can be asked about, and it may be a folder of a larger repository.
+    project
+        .vcs_repository_at(repos::inside(dir, root).unwrap_or("."))
+        .ok()
+        .flatten()
+}
+
+fn filter_key(repo: &Repo) -> String {
+    format!("repo/{}/{}/filter", repo.host(), repo.name)
+}
+
+/// The last filter of a repository, or the one from the settings.
+fn stored_filter(repo: &Repo, head: &Head) -> Filter {
+    let stored = host::storage::get(&filter_key(repo)).ok().flatten();
+    let filter = stored.and_then(|text| serde_json::from_str(&text).ok());
+    filter
+        .unwrap_or_else(|| Filter::initial(host::setting_string("defaultFilter").as_deref(), head))
 }
 
 /// Where the chosen repository of a project is stored.

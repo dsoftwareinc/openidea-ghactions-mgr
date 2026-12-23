@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{Value, json};
 
+use crate::filter::{Choice, Field, Filter, Head, Query, Workflow};
 use crate::gh::{Request, Running};
 use crate::joblog::JobLog;
 use crate::model::{Annotation, Artifact, Job, Millis, Repo, Run, State, Step, ago};
@@ -81,6 +82,16 @@ pub struct Session {
     /// The repository was known from the remote, without asking `gh`.
     named: bool,
     runs: Option<Vec<Run>>,
+    /// What the runs were asked for with.
+    listed: Query,
+    /// `None` until the stored one was read.
+    filter: Option<Filter>,
+    head: Head,
+    /// The signed-in user's name.
+    login: Option<String>,
+    values: BTreeMap<Field, Result<Vec<Value>, String>>,
+    /// The filter whose values the page waits for.
+    asked: Option<Field>,
     /// Why the last load of the repository or its runs failed.
     error: Option<String>,
     jobs: BTreeMap<u64, OfRun<Job>>,
@@ -112,6 +123,12 @@ impl Session {
             named: found.repo.is_some(),
             repo: found.repo,
             runs: None,
+            listed: Query::default(),
+            filter: None,
+            head: Head::Unknown,
+            login: None,
+            values: BTreeMap::new(),
+            asked: None,
             error: None,
             jobs: BTreeMap::new(),
             artifacts: BTreeMap::new(),
@@ -185,13 +202,107 @@ impl Session {
             self.artifacts.retain(|_, a| a.items.is_ok());
             self.annotations.retain(|_, a| a.is_ok());
             self.logs.retain(|(_, log)| log.is_ok());
+            self.values.clear();
         }
-        self.request(match self.repo {
-            Some(_) => Request::Runs {
+        match self.repo {
+            Some(_) => self.request_runs(),
+            None => self.request(Request::Repo),
+        }
+    }
+
+    /// What to list, once the filter and all it stands for are known.
+    fn query(&self) -> Option<Query> {
+        self.filter
+            .as_ref()?
+            .query(&self.head, self.login.as_deref())
+    }
+
+    fn request_runs(&mut self) {
+        // An answer to an older filter would be dropped anyway.
+        self.queue.retain(|r| !matches!(r, Request::Runs { .. }));
+        match self.query() {
+            Some(query) => self.request(Request::Runs {
                 count: self.runs_shown,
-            },
-            None => Request::Repo,
-        });
+                query,
+            }),
+            None if self.filter.is_some() => self.request(Request::Login),
+            None => {}
+        }
+    }
+
+    pub fn head(&self) -> &Head {
+        &self.head
+    }
+
+    /// Follows a checkout. Hidden runs are loaded once they are drawn.
+    pub fn set_head(&mut self, head: Head) {
+        let before = self.query();
+        self.head = head;
+        if !self.asleep && self.query() != before {
+            self.request_runs();
+        }
+    }
+
+    pub fn filter(&self) -> Option<&Filter> {
+        self.filter.as_ref()
+    }
+
+    pub fn set_filter(&mut self, filter: Filter) {
+        self.filter = Some(filter);
+        self.error = None;
+        self.request_runs();
+    }
+
+    /// The runs there are belong to an older filter.
+    fn outdated(&self) -> bool {
+        self.query().as_ref() != Some(&self.listed)
+    }
+
+    /// Runs that don't match the filter aren't kept when the ones that do can't be loaded.
+    fn runs_failed(&mut self, error: String) {
+        if self.outdated() {
+            self.runs = None;
+        }
+        self.error = Some(error);
+    }
+
+    /// The page opened the menu of a filter. What GitHub refused isn't asked for again.
+    pub fn need_values(&mut self, field: Field) {
+        self.asked = Some(field);
+        let settled = |v: &Result<_, String>| v.as_ref().err().is_none_or(|e| refused(e));
+        if !self.values.get(&field).is_some_and(settled) {
+            self.values.remove(&field);
+            self.request(Request::Values { field });
+        }
+    }
+
+    /// The values that the page waits for, once they are there.
+    pub fn take_values(&mut self) -> Option<Value> {
+        let field = self.asked?;
+        let mut values = self.values.get(&field)?.clone();
+        if field == Field::Actor {
+            // Listing the collaborators needs push access, and leaves out bots and former ones.
+            let listed = self
+                .runs
+                .iter()
+                .flatten()
+                .filter_map(|r| r.actor.as_deref())
+                .map(named);
+            if values.as_ref().is_err_and(|e| refused(e)) {
+                values = Ok(Vec::new());
+            }
+            if let Ok(all) = &mut values {
+                all.extend(listed);
+                all.sort_by_cached_key(|v| v["label"].as_str().unwrap_or_default().to_lowercase());
+                all.dedup();
+            }
+        }
+        self.asked = None;
+        let mut message = section(Some(&values), |_, v| v.clone());
+        message["type"] = "values".into();
+        message["root"] = json!(self.root);
+        message["field"] = json!(field);
+        Some(message)
     }
 
     /// Takes the answer to a request. True when automatic refresh should count from now.
@@ -210,12 +321,36 @@ impl Session {
                 }
                 true
             }
-            Request::Runs { .. } => {
+            // For an older filter: another request is under way.
+            Request::Runs { query, .. } if self.query().as_ref() != Some(&query) => false,
+            Request::Runs { query, .. } => {
                 match answer.and_then(|a| lines(&a)) {
-                    Ok(runs) => self.set_runs(runs),
-                    Err(e) => self.error = Some(e),
+                    Ok(runs) => {
+                        self.listed = query;
+                        self.set_runs(runs);
+                    }
+                    Err(e) => self.runs_failed(e),
                 }
                 true
+            }
+            Request::Login => {
+                match answer {
+                    Ok(login) => self.login = Some(login.trim().to_owned()),
+                    Err(e) => {
+                        self.runs_failed(e);
+                        return true;
+                    }
+                }
+                self.request_runs();
+                false
+            }
+            Request::Values { field } => {
+                let values = answer.and_then(|a| match field {
+                    Field::Workflow => Ok(lines(&a)?.iter().map(workflow).collect()),
+                    _ => Ok(a.lines().map(named).collect()),
+                });
+                self.values.insert(field, values);
+                false
             }
             Request::Jobs { run, updated_at } => {
                 let jobs = answer.and_then(|a| lines(&a));
@@ -405,11 +540,16 @@ impl Session {
 
     /// Everything but the log.
     pub fn state(&self, now: Millis) -> Value {
+        let described = self.described();
         let message = match (&self.runs, &self.error) {
-            (Some(runs), _) if runs.is_empty() => Some("This repository has no workflow runs."),
-            (Some(_), _) => None,
-            (None, Some(error)) => Some(error.as_str()),
-            (None, None) => Some("Loading workflow runs…"),
+            (Some(runs), _) if !runs.is_empty() => None,
+            (Some(_), None) if self.outdated() => Some("Loading workflow runs…".into()),
+            (Some(_), _) if self.listed.is_all() => {
+                Some("This repository has no workflow runs.".into())
+            }
+            (Some(_), _) => Some(format!("No runs match: {}", described.join(" · "))),
+            (None, Some(error)) => Some(error.clone()),
+            (None, None) => Some("Loading workflow runs…".into()),
         };
         let runs: Vec<_> = self
             .runs
@@ -423,6 +563,9 @@ impl Session {
             "type": "state",
             "root": self.root,
             "message": message,
+            "filter": self.filter,
+            "branch": self.head.branch(),
+            "outdated": self.runs.is_some() && self.outdated(),
             "runs": runs,
             "run": run.map(|run| json!({
                 "id": run.id,
@@ -491,11 +634,36 @@ impl Session {
 
     pub fn status(&self) -> Option<String> {
         let repo = self.repo.as_ref()?;
+        let mut parts = vec![repo.name.clone()];
+        parts.extend(self.described());
+        let shown = parts.join(" · ");
         Some(match (&self.error, &self.runs) {
-            (Some(error), Some(_)) => format!("{}: could not refresh. {error}", repo.name),
-            _ => repo.name.clone(),
+            (Some(error), Some(_)) => format!("{shown}: could not refresh. {error}"),
+            (_, Some(_)) if self.outdated() => format!("{shown} · Loading…"),
+            _ => shown,
         })
     }
+
+    fn described(&self) -> Vec<String> {
+        self.filter
+            .as_ref()
+            .map(|f| f.describe(&self.head))
+            .unwrap_or_default()
+    }
+}
+
+/// Asking again won't help.
+fn refused(error: &str) -> bool {
+    error.contains("HTTP 403") || error.contains("HTTP 404")
+}
+
+/// A branch or user that a filter offers.
+fn named(name: &str) -> Value {
+    json!({"label": name, "value": Choice::Named(name.into())})
+}
+
+fn workflow(workflow: &Workflow) -> Value {
+    json!({"label": workflow.name, "value": workflow})
 }
 
 /// A list that may still be loading, or have failed to.

@@ -13,7 +13,7 @@ use crate::gh::Proc;
 
 type Answer = Result<String, String>;
 
-/// Answers by a part of the arguments; what it has no answer for keeps running.
+/// Answers by a part of the arguments, the longest that fits; what it has no answer for keeps running.
 #[derive(Clone, Default)]
 struct FakeGh {
     answers: Rc<RefCell<BTreeMap<&'static str, Answer>>>,
@@ -61,7 +61,8 @@ impl Spawner for FakeGh {
             .answers
             .borrow()
             .iter()
-            .find(|(k, _)| args.contains(**k))
+            .filter(|(k, _)| args.contains(**k))
+            .max_by_key(|(k, _)| k.len())
             .map(|(_, a)| a.clone());
         self.calls.borrow_mut().push(args);
         Ok(Box::new(FakeProc(answer)))
@@ -717,6 +718,246 @@ fn an_annotation_opens_the_file_in_its_clone() {
     );
 }
 
+impl Ide {
+    /// A clone of `o/api` in `/p/api`, with this branch and upstream.
+    fn check_out(&mut self, branch: Option<&str>, upstream: Option<&str>) {
+        let mut clone = clone(API.0, API.1);
+        clone.branch = branch.map(Into::into);
+        clone.upstream = upstream.map(Into::into);
+        self.mock.set_vcs_repositories(vec![clone]);
+    }
+
+    fn filter(&mut self, filter: Value) {
+        self.send(json!({"op": "filter", "filter": filter}));
+        self.settle();
+    }
+
+    /// The path of the only request for runs since the last time.
+    fn runs_asked(&self) -> String {
+        let calls = self.gh.calls();
+        let mut runs = calls.iter().filter(|c| c.contains("runs?"));
+        let path = runs
+            .next()
+            .expect("a request for runs")
+            .split(' ')
+            .find(|a| a.contains("runs?"))
+            .unwrap();
+        assert_eq!(runs.next(), None);
+        path.trim_start_matches("repos/o/api/").to_owned()
+    }
+
+    fn values(&mut self, field: &str) -> Value {
+        self.send(json!({"op": "values", "field": field}));
+        self.settle();
+        self.draw();
+        self.last("values").unwrap()
+    }
+}
+
+#[test]
+fn lists_the_current_branch_and_follows_checkouts() {
+    let mut ide = Ide::with_clones(&[API]);
+    assert_eq!(ide.runs_asked(), "actions/runs?per_page=30&branch=main");
+    assert_eq!(ide.state()["branch"], "main");
+    assert_eq!(ide.draw().status.unwrap(), "o/api · branch: main");
+
+    ide.check_out(Some("local"), Some("origin/feature/x"));
+    ide.vcs_changed();
+    assert_eq!(
+        ide.runs_asked(),
+        "actions/runs?per_page=30&branch=feature%2Fx"
+    );
+    ide.vcs_changed();
+    assert!(
+        ide.gh.calls().is_empty(),
+        "a commit doesn't change the branch"
+    );
+
+    ide.check_out(None, None);
+    ide.vcs_changed();
+    assert_eq!(ide.runs_asked(), "actions/runs?per_page=30");
+    assert_eq!(ide.draw().status.unwrap(), "o/api · no branch checked out");
+
+    // Another filter doesn't care.
+    ide.filter(json!({"status": "failure"}));
+    ide.gh.calls();
+    ide.check_out(Some("main"), None);
+    ide.vcs_changed();
+    assert!(ide.gh.calls().is_empty());
+}
+
+#[test]
+fn a_checkout_while_hidden_costs_nothing_until_drawn() {
+    let mut ide = Ide::with_clones(&[API]);
+    ide.gh.calls();
+    ide.fire("refresh:0");
+    ide.settle();
+    ide.fire("refresh:0");
+    ide.gh.calls();
+    ide.check_out(Some("next"), None);
+    ide.vcs_changed();
+    assert!(ide.gh.calls().is_empty());
+    ide.draw();
+    ide.settle();
+    assert_eq!(ide.runs_asked(), "actions/runs?per_page=30&branch=next");
+}
+
+#[test]
+fn an_answer_to_an_older_filter_is_dropped() {
+    let mut ide = Ide::with_clones(&[API]);
+    ide.gh.set(
+        "actions/runs?per_page=30&branch=slow",
+        Ok(run(9, "completed", "success", "2026-12-19T10:06:00Z")),
+    );
+    ide.gh.set(
+        "actions/runs?per_page=30&status=failure",
+        Ok(run(1, "completed", "failure", "2026-12-19T10:01:00Z")),
+    );
+    ide.send(json!({"op": "filter", "filter": {"branch": {"named": "slow"}}}));
+    let state = ide.state();
+    assert_eq!(
+        (&state["outdated"], state["runs"].as_array().unwrap().len()),
+        (&json!(true), 2)
+    );
+    assert!(
+        ide.draw()
+            .status
+            .unwrap()
+            .ends_with("branch: slow · Loading…")
+    );
+    ide.send(json!({"op": "filter", "filter": {"status": "failure"}}));
+    ide.settle();
+    let state = ide.state();
+    assert_eq!(state["outdated"], false);
+    assert_eq!(state["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(state["runs"][0]["id"], 1);
+    assert!(ide.mock.timers().contains_key("refresh:0"));
+}
+
+#[test]
+fn runs_that_do_not_match_go_when_the_others_cannot_be_loaded() {
+    let mut ide = Ide::with_clones(&[API]);
+    ide.select(1, None);
+    ide.gh.set(
+        "actions/runs?per_page=30&branch=gone",
+        Err("error connecting to api.github.com".into()),
+    );
+    ide.filter(json!({"branch": {"named": "gone"}}));
+    let state = ide.state();
+    assert_eq!(state["runs"], json!([]));
+    assert_eq!(state["message"], "error connecting to api.github.com");
+
+    ide.gh
+        .set("actions/runs?per_page=30&branch=gone", Ok(String::new()));
+    ide.refresh();
+    assert_eq!(ide.state()["message"], "No runs match: branch: gone");
+    ide.filter(json!({}));
+    assert_eq!(ide.state()["runs"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn started_by_me_needs_the_name_once() {
+    let mut ide = Ide::with_clones(&[API]);
+    ide.gh.calls();
+    ide.gh.set("github.com user --jq", Ok("octo\n".into()));
+    ide.filter(json!({"actor": "own"}));
+    let calls = ide.gh.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls[1].contains("runs?per_page=30&actor=octo "),
+        "{calls:?}"
+    );
+    ide.refresh();
+    assert_eq!(ide.gh.calls().len(), 1);
+}
+
+#[test]
+fn the_filter_is_remembered_per_repository() {
+    let restart = |ide: &mut Ide| {
+        ide.plugin.projects.clear();
+        ide.plugin.sessions.clear();
+        ide.gh.calls();
+        ide.draw();
+        ide.settle();
+    };
+    let mut ide = Ide::with_clones(&[API, WEB]);
+    ide.filter(json!({"workflow": {"id": 5, "name": "CI"}, "event": "push"}));
+    restart(&mut ide);
+    assert_eq!(
+        ide.runs_asked(),
+        "actions/workflows/5/runs?per_page=30&event=push"
+    );
+    ide.send(json!({"op": "repo", "id": "https://github.com/o/web"}));
+    ide.draw();
+    ide.settle();
+    assert!(
+        ide.runs_asked()
+            .ends_with("o/web/actions/runs?per_page=30&branch=main")
+    );
+
+    // "Current branch" is stored as such.
+    ide.filter(json!({"branch": "own"}));
+    let stored = &ide.mock.storage()["repo/github.com/o/web/filter"];
+    assert!(stored.contains(r#""branch":"own""#), "{stored}");
+
+    let host = "repo/github.com/o/api/filter";
+    host::storage::set(host, "{damaged").unwrap();
+    host::storage::set("project//p/repository", "https://github.com/o/api").unwrap();
+    ide.mock.set_setting("defaultFilter", "\"in-progress\"");
+    restart(&mut ide);
+    assert_eq!(
+        ide.runs_asked(),
+        "actions/runs?per_page=30&status=in_progress"
+    );
+}
+
+#[test]
+fn offers_what_the_repository_has() {
+    let mut ide = Ide::with_clones(&[API]);
+    ide.gh.set(
+        "actions/workflows?",
+        Ok("{\"id\":5,\"name\":\"CI\"}\n".into()),
+    );
+    ide.gh.set("matching-refs", Ok("main\nfeature/x\n".into()));
+    ide.gh.set(
+        "collaborators?",
+        Err("gh: Must have push access (HTTP 403)".into()),
+    );
+    assert_eq!(
+        ide.values("workflow")["items"],
+        json!([{"label": "CI", "value": {"id": 5, "name": "CI"}}])
+    );
+    assert_eq!(
+        ide.values("branch")["items"],
+        json!([
+            {"label": "main", "value": {"named": "main"}},
+            {"label": "feature/x", "value": {"named": "feature/x"}},
+        ])
+    );
+    // Refused: the actors of the runs that are listed, and no second try.
+    let actors = json!([{"label": "me", "value": {"named": "me"}}]);
+    assert_eq!(ide.values("actor")["items"], actors);
+    ide.gh.calls();
+    assert_eq!(ide.values("actor")["items"], actors);
+    ide.values("branch");
+    assert!(ide.gh.calls().is_empty(), "kept");
+
+    ide.refresh();
+    ide.gh.set(
+        "matching-refs",
+        Err("error connecting to api.github.com".into()),
+    );
+    assert_eq!(
+        ide.values("branch")["message"],
+        "error connecting to api.github.com"
+    );
+    ide.gh.set("matching-refs", Ok(String::new()));
+    assert_eq!(ide.values("branch")["items"], json!([]), "tried again");
+    ide.gh.calls();
+    ide.values("branch");
+    assert!(ide.gh.calls().is_empty(), "an empty answer is an answer");
+}
+
 /// The real `gh`, on the repository in `GHA_TEST_REPO_DIR`: `cargo test -- --ignored`.
 #[test]
 #[ignore = "needs gh, signed in, and the network"]
@@ -771,5 +1012,32 @@ fn live() {
         );
     }
     assert_eq!(log["steps"][0]["title"], "Set up job");
+
+    let everything = ide.state()["runs"].as_array().unwrap().len();
+    for field in ["workflow", "branch", "actor"] {
+        let values = ide.values(field);
+        println!(
+            "{field}: {}",
+            values["items"].as_array().expect(field).len()
+        );
+        let value = values["items"][0]["value"].clone();
+        ide.filter(json!({ field: value }));
+        let state = ide.state();
+        assert_eq!(
+            (
+                &state["outdated"],
+                state["message"]
+                    .as_str()
+                    .unwrap_or("No runs match")
+                    .split(':')
+                    .next()
+            ),
+            (&json!(false), Some("No runs match"))
+        );
+    }
+    ide.filter(json!({"actor": "own", "event": "push", "status": "success"}));
+    let runs = ide.state()["runs"].as_array().unwrap().clone();
+    println!("mine, pushed, passed: {} of {everything}", runs.len());
+    assert!(runs.iter().all(|r| r["icon"] == "checkmark" && r["detail"].as_str().unwrap().contains("· push ·")));
     assert_ne!(log["steps"][0]["text"], "");
 }

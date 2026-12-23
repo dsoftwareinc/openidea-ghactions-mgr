@@ -8,7 +8,10 @@ Watch your GitHub Actions workflow runs, browse their jobs and steps, and read t
 
 - **Runs on the left, the selected run on the right** in the *GitHub Actions* tool window (<kbd>Ctrl+Alt+G</kbd>): its
   jobs, artifacts and details, with status, branch, event, duration and age.
-- **A tab per repository** when the project has several: every GitHub remote of every Git repository in it, submodules last.
+- **A tab per repository** when the project has several: every GitHub remote of every Git repository in it, with
+  submodules last.
+- **Filters** by workflow, branch, actor, status and event. The list starts with the runs of the branch you are on, and
+  follows when you check out another one. Each repository keeps its last filter. A setting picks the first one.
 - **Logs split by step**: select a job for its log, with the failed step open.
 - **Annotations** of a job, errors first. Click one to open the file at its line.
 - **Artifacts** of a run, with size and expiry. *Download* fetches one with your browser, signed in to GitHub.
@@ -28,11 +31,11 @@ What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 | Capability     | Why                                                                                              |
 |----------------|--------------------------------------------------------------------------------------------------|
-| `process:gh`   | Reads runs, jobs, logs, artifact lists and annotations with your `gh` sign-in. It only runs `gh repo view` and read-only `gh api` requests. The plugin never sees your token. |
+| `process:gh`   | Reads runs, jobs, logs, artifact lists, annotations, and the names of workflows, branches and collaborators for the filters, with your `gh` sign-in. It only runs `gh repo view` and read-only `gh api` requests. The plugin never sees your token. |
 | `project.read` | Finds the project's folder, so that `gh` can tell which repository it belongs to, and opens the files that annotations are about. |
-| `vcs.read`     | Optional. Finds the project's Git repositories and their remotes, for a tab per repository. Without it, only the repository of the project's folder is shown. |
-| `events`       | Optional. Notices a new clone or remote. Without it, they show up after a refresh. |
-| `storage`      | Optional. Remembers the repository you looked at last. |
+| `vcs.read`     | Optional. Finds the project's Git repositories and their remotes, for a tab per repository, and the current branch. Without it, only the repository of the project's folder is shown, with all its runs. |
+| `events`       | Optional. Notices a checkout, and a new clone or remote. Without it, they show up after a refresh. |
+| `storage`      | Optional. Remembers the repository you looked at last, and each repository's filter. |
 
 ## Limits
 

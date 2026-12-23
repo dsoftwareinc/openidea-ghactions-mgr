@@ -1,5 +1,17 @@
 {
   "properties": {
+    "defaultFilter": {
+      "type": "string",
+      "title": "Runs to list in a repository that has no filter of its own yet",
+      "enum": ["current-branch", "started-by-me", "in-progress", "all"],
+      "enumOptions": [
+        { "value": "current-branch", "label": "Current branch" },
+        { "value": "started-by-me", "label": "Started by me" },
+        { "value": "in-progress", "label": "In progress" },
+        { "value": "all", "label": "All runs" }
+      ],
+      "default": "current-branch"
+    },
     "refreshSeconds": {
       "type": "integer",
       "title": "Refresh interval in seconds (0: only by hand, otherwise at least 10)",

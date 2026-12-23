@@ -21,10 +21,10 @@ open on GitHub, settings for the refresh interval and number of runs.
 
 ## Phase 2: complete the viewer (0.2)
 
+Done: a tab per repository, filters by workflow, branch, actor, status and event, and the current branch.
+
 | Feature | How | Notes |
 |---|---|---|
-| Filters: branch, actor, event, status, workflow | Query parameters of `actions/runs`; toolbar button with `host::pick`; kept in `storage` | |
-| *Current branch* filter that follows checkouts | `vcs.read`, `events`, `vcs-changed` event | New permissions |
 | Older runs | A “Load more” item at the end of the tree; `page=` | |
 | Matrix and reusable-workflow jobs grouped | Split job names on ` / ` and `(…)`, an extra tree level with a combined status | Port the JetBrains grouping |
 | Log viewer: colours, folding, search, soft-wrap, next error, timestamps | A `webTabs` page in the editor area, fed with `post_tab_message`; the text pane stays as the quick look | The largest item of this phase. Keep ANSI codes and timestamps in `joblog.rs` |

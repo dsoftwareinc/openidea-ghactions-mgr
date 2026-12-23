@@ -4,6 +4,7 @@
 use openidea_plugin::Error;
 use openidea_plugin::host::{self, Child, Chunk, Command, ProcessOptions, Project};
 
+use crate::filter::{Field, Query};
 use crate::model::{Millis, Repo};
 
 /// The largest log read. The IDE gives a plugin 256 MiB of memory in all.
@@ -18,12 +19,21 @@ const ANNOTATION_FIELDS: &str = ".[] | {annotation_level, title, message, path, 
 const JOB_FIELDS: &str = ".jobs[] | {id, name, status, conclusion, started_at, completed_at, html_url, runner_name, \
      labels, steps: [(.steps // [])[] | {number, name, status, conclusion, started_at, completed_at}]}";
 
+const WORKFLOW_FIELDS: &str = ".workflows[] | {id, name}";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Which repository a clone belongs to.
     Repo,
     Runs {
         count: u32,
+        query: Query,
+    },
+    /// The name of the user who is signed in.
+    Login,
+    /// What a filter offers.
+    Values {
+        field: Field,
     },
     /// The jobs of a run, as of the run's `updated_at`.
     Jobs {
@@ -47,7 +57,9 @@ impl Request {
     /// Two requests for the same thing: asking again while one is under way is pointless.
     pub fn same_target(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Repo, Self::Repo) | (Self::Runs { .. }, Self::Runs { .. }) => true,
+            (Self::Repo, Self::Repo) | (Self::Login, Self::Login) => true,
+            (Self::Runs { query: a, .. }, Self::Runs { query: b, .. }) => a == b,
+            (Self::Values { field: a }, Self::Values { field: b }) => a == b,
             (Self::Jobs { run: a, .. }, Self::Jobs { run: b, .. }) => a == b,
             (Self::Artifacts { run: a, .. }, Self::Artifacts { run: b, .. }) => a == b,
             (Self::Annotations { job: a }, Self::Annotations { job: b })
@@ -63,20 +75,28 @@ impl Request {
                 .map(String::from)
                 .to_vec();
         };
-        let api = |path: String| {
-            vec![
-                "api".into(),
-                "--hostname".into(),
-                repo.host().into(),
-                format!("repos/{}/{path}", repo.name),
-            ]
-        };
+        let ask = |path: String| vec!["api".into(), "--hostname".into(), repo.host().into(), path];
+        let api = |path: String| ask(format!("repos/{}/{path}", repo.name));
         let filtered = |path, jq: &str| [api(path), vec!["--jq".into(), jq.into()]].concat();
         // `--paginate` with `--jq` prints an object per line, for all the pages.
         let all = |path, jq: &str| [filtered(path, jq), vec!["--paginate".into()]].concat();
         match self {
             Self::Repo => Self::Repo.args(None),
-            Self::Runs { count } => filtered(format!("actions/runs?per_page={count}"), RUN_FIELDS),
+            Self::Runs { count, query } => filtered(query.path(*count), RUN_FIELDS),
+            Self::Login => [ask("user".into()), vec!["--jq".into(), ".login".into()]].concat(),
+            Self::Values {
+                field: Field::Workflow,
+            } => all("actions/workflows?per_page=100".into(), WORKFLOW_FIELDS),
+            // Unlike `branches`, it has them all in one answer.
+            Self::Values {
+                field: Field::Branch,
+            } => all(
+                "git/matching-refs/heads/".into(),
+                r#".[].ref | ltrimstr("refs/heads/")"#,
+            ),
+            Self::Values {
+                field: Field::Actor,
+            } => all("collaborators?per_page=100".into(), ".[].login"),
             Self::Jobs { run, .. } => {
                 all(format!("actions/runs/{run}/jobs?per_page=100"), JOB_FIELDS)
             }
@@ -242,7 +262,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            Request::Runs { count: 20 }.args(Some(&repo))[3],
+            Request::Runs {
+                count: 20,
+                query: Query::default()
+            }
+            .args(Some(&repo))[3],
             "repos/o/r/actions/runs?per_page=20"
         );
         let jobs = Request::Jobs {
