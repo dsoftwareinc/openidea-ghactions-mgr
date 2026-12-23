@@ -1,0 +1,100 @@
+//! The page in the tool window (`page.html`): the IDE's own lists take neither our icons nor a list beside a list.
+//!
+//! The IDE runs it in a sandbox without network. It gets `Session::state` and `Session::take_log`, and answers with a
+//! [`Message`].
+
+use openidea_plugin::Error;
+use serde::Deserialize;
+
+const HTML: &str = include_str!("page.html");
+
+macro_rules! icons {
+    ($($name:literal),+ $(,)?) => {
+        [$(($name, include_str!(concat!("../icons/", $name, ".svg")))),+]
+    };
+}
+
+const ICONS: [(&str, &str); 8] = icons![
+    "cancelled",
+    "checkmark",
+    "in-progress",
+    "review",
+    "review_dark",
+    "skipped",
+    "watch",
+    "x",
+];
+
+/// What the user did in the page.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum Message {
+    /// The page was loaded, and shows nothing yet.
+    Ready,
+    Run {
+        id: u64,
+    },
+    Job {
+        id: u64,
+    },
+    /// Open something on GitHub.
+    Open {
+        key: String,
+    },
+}
+
+impl Message {
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        serde_json::from_str(text).map_err(|e| Error::Invalid(e.to_string()))
+    }
+}
+
+/// The page for the project at `root`: it ignores what is sent for another one.
+pub fn html(root: &str) -> String {
+    let icons: serde_json::Map<_, _> = ICONS
+        .iter()
+        // Without what may come before the picture: comments and a document type.
+        .map(|(name, svg)| {
+            (
+                name.to_string(),
+                svg[svg.find("<svg").unwrap_or(0)..].into(),
+            )
+        })
+        .collect();
+    let data = serde_json::json!({"root": root, "icons": icons});
+    HTML.replace("\"{{DATA}}\"", &data.to_string().replace('<', "\\u003c"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_folder_cannot_end_the_script() {
+        let html = html("/tmp/</script><b>");
+        assert_eq!(html.matches("</script>").count(), 1);
+        assert!(!html.contains("{{DATA}}"));
+    }
+
+    #[test]
+    fn every_state_has_its_icon() {
+        use crate::model::State::*;
+        for state in [
+            Queued, Running, Waiting, Success, Failure, Cancelled, Skipped,
+        ] {
+            assert!(ICONS.iter().any(|(name, _)| *name == state.icon()));
+        }
+    }
+
+    #[test]
+    fn reads_messages() {
+        let parse = |text| Message::parse(text).ok();
+        assert_eq!(parse(r#"{"op":"ready"}"#), Some(Message::Ready));
+        assert_eq!(
+            parse(r#"{"op":"run","id":5}"#),
+            Some(Message::Run { id: 5 })
+        );
+        assert_eq!(parse(r#"{"op":"run","id":"5"}"#), None);
+        assert_eq!(parse("{}"), None);
+    }
+}

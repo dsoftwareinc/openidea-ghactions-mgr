@@ -27,7 +27,6 @@ id = "runs"
 title = "GitHub Actions"
 icon = "icons/toolwindow.svg"
 location = "bottom"
-detail = true
 
 [[contributes.commands]]
 id = "show"
@@ -48,8 +47,3 @@ category = "GitHub Actions"
 command = "show"
 key = "Ctrl+Alt+G"
 mac = "Ctrl+Alt+G"
-
-[[contributes.menus]]
-menu = "viewItem.context"
-view = "runs"
-command = "open-on-github"

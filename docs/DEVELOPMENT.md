@@ -10,7 +10,9 @@ Rust on OpenIDEA's SDK. References: [plugin docs](https://openidea.sh/plugins),
 |----------------------|------------------------------------------------------------------------------------------|
 | `plugin.toml`        | Manifest: tool window, commands, shortcut, permissions                                    |
 | `src/lib.rs`         | The IDE's calls: drawing, clicks, commands, timers                                        |
-| `src/session.rs`     | What is known about a project's repository, and the tree and panes made from it           |
+| `src/session.rs`     | What is known about a project's repository, and what the page gets of it                  |
+| `src/page.html`      | The page in the tool window. `src/page.rs` adds the icons and reads its messages          |
+| `icons/`             | From the JetBrains plugin; `cancelled` is drawn here |
 | `src/gh.rs`          | `gh` requests, run in the background                                                      |
 | `src/joblog.rs`      | Splits a job's log into steps (ported from `gh-actions-manager`)                          |
 | `src/model.rs`       | Runs, jobs, steps, times                                                                  |

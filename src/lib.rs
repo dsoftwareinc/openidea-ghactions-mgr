@@ -1,23 +1,23 @@
 //! GitHub Actions Manager for OpenIDEA: a tool window with a repository's workflow runs, their jobs and logs.
 //!
-//! `session` holds what is known about a project's repository and draws it, `gh` runs the GitHub CLI in the
-//! background, and this file connects both to the IDE's calls: views, commands and timers.
+//! `session` holds what is known about a project's repository, `page` is the HTML that shows it, `gh` runs the GitHub
+//! CLI in the background, and this file connects them to the IDE's calls: views, commands and timers.
 
 mod gh;
 mod joblog;
 mod model;
+mod page;
 mod session;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use openidea_plugin::details::{Details, Tab};
 use openidea_plugin::host::{self, Project};
-use openidea_plugin::views::{View, ViewEvent, Viewport, Views};
+use openidea_plugin::views::{Body, Button, View, ViewEvent, Viewport, Views};
 use openidea_plugin::{Error, Event, Invocation, Plugin, register_plugin};
 
 use gh::{HostSpawner, Running, Spawner, host_error};
 use model::Millis;
-use session::Session;
+use session::{Key, Session};
 
 const VIEW: &str = "runs";
 /// The shortest timer the IDE accepts.
@@ -140,12 +140,45 @@ impl GhActions {
         Ok(())
     }
 
-    fn open_on_github(&mut self, ctx: &Invocation, key: Option<&str>) -> Result<(), Error> {
+    fn open_on_github(&mut self, ctx: &Invocation, key: Option<Key>) -> Result<(), Error> {
         let (index, _) = self.session(ctx)?;
         let url = self.sessions[index]
             .url(key)
             .ok_or_else(|| Error::NotFound("a page on GitHub".into()))?;
         host::open_url(&url)
+    }
+
+    /// What the user did in the page.
+    fn page_message(&mut self, ctx: &Invocation, text: &str) -> Result<(), Error> {
+        let message = page::Message::parse(text)?;
+        let (index, project) = self.session(ctx)?;
+        let session = &mut self.sessions[index];
+        match message {
+            page::Message::Ready => session.forget_page(),
+            page::Message::Run { id } => session.select_run(id),
+            page::Message::Job { id } => {
+                session.select_job(id);
+                session.forget_page();
+            }
+            page::Message::Open { key } => {
+                let key = Key::parse(&key).ok_or(Error::Invalid(key))?;
+                return self.open_on_github(ctx, Some(key));
+            }
+        }
+        self.pump(index, &project);
+        host::refresh_view(VIEW);
+        Ok(())
+    }
+
+    /// Sends the page what it shows. One that isn't loaded yet misses it, and asks when it is.
+    fn post(&mut self, index: usize) {
+        let session = &mut self.sessions[index];
+        let log = session.take_log(now());
+        for message in [Some(session.state(now())), log].into_iter().flatten() {
+            if let Err(e) = host::post_view_message(VIEW, &message.to_string()) {
+                host::log(openidea_plugin::LogLevel::Error, &format!("page: {e}"));
+            }
+        }
     }
 }
 
@@ -154,12 +187,16 @@ impl Plugin for GhActions {
         &mut self,
         id: &str,
         ctx: &Invocation,
-        arg: Option<&str>,
+        _arg: Option<&str>,
     ) -> Result<Option<String>, Error> {
         match id {
             "show" => host::reveal_view(VIEW)?,
             "refresh" => self.refresh(ctx)?,
-            "open-on-github" => self.open_on_github(ctx, arg)?,
+            "open-on-github" => {
+                let (index, _) = self.session(ctx)?;
+                let selected = self.sessions[index].selected();
+                self.open_on_github(ctx, selected)?;
+            }
             _ => return Err(Error::NotFound(id.into())),
         }
         Ok(None)
@@ -206,40 +243,27 @@ impl Views for GhActions {
             session.refresh(false);
         }
         self.pump(index, &project);
-        Ok(self.sessions[index].view(now()))
+        self.post(index);
+        // The page is always the same, so drawing again doesn't load it again.
+        let session = &self.sessions[index];
+        let mut view = View::new(Body::Html(page::html(&session.root)))
+            .button(Button::new("refresh", "Refresh").icon("refresh"))
+            .button(
+                Button::new("open-on-github", "Open Actions on GitHub")
+                    .icon("web")
+                    .enabled(session.repo().is_some()),
+            );
+        view.status = session.status();
+        Ok(view)
     }
 
     fn handle(&mut self, _view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
-        let (index, project) = self.session(ctx)?;
-        let session = &mut self.sessions[index];
         match event {
-            ViewEvent::Button(id) if id == "refresh" => return self.refresh(ctx),
-            ViewEvent::Button(id) if id == "open-on-github" => {
-                return self.open_on_github(ctx, None);
-            }
-            ViewEvent::Expand(key) => session.expand(&key),
-            ViewEvent::Collapse(key) => session.collapse(&key),
-            // The IDE asks for the detail pane next, so there is nothing to draw again.
-            ViewEvent::Select(key) => {
-                session.select(&key);
-                self.pump(index, &project);
-                return Ok(());
-            }
-            _ => return Ok(()),
+            ViewEvent::Button(id) if id == "refresh" => self.refresh(ctx),
+            ViewEvent::Button(id) if id == "open-on-github" => self.open_on_github(ctx, None),
+            ViewEvent::Message(text) => self.page_message(ctx, &text),
+            _ => Ok(()),
         }
-        self.pump(index, &project);
-        host::refresh_view(VIEW);
-        Ok(())
-    }
-}
-
-impl Details for GhActions {
-    fn detail(&mut self, _view: &str, key: &str, ctx: &Invocation) -> Result<Vec<Tab>, Error> {
-        let (index, project) = self.session(ctx)?;
-        // Asked again after each refresh: a job that finished meanwhile has a log now.
-        self.sessions[index].select(key);
-        self.pump(index, &project);
-        Ok(self.sessions[index].detail(key, now()))
     }
 }
 
@@ -272,7 +296,7 @@ fn schedule(id: &str, after_ms: u32) {
     }
 }
 
-register_plugin!(GhActions, views, details);
+register_plugin!(GhActions, views);
 
 #[cfg(test)]
 mod tests;

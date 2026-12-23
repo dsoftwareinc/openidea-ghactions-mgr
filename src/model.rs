@@ -1,4 +1,4 @@
-//! What GitHub's REST API says about runs, jobs and steps, and how it reads in the tree.
+//! What GitHub's REST API says about runs, jobs and steps, and how it reads in the tool window.
 
 use serde::Deserialize;
 
@@ -94,15 +94,16 @@ impl State {
         }
     }
 
+    /// The file in `icons/`, as in the JetBrains plugin.
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Queued => "ci-pending",
-            Self::Running => "thread-running",
-            Self::Waiting => "warning",
-            Self::Success => "test-passed",
-            Self::Failure => "test-failed",
-            Self::Cancelled => "stop",
-            Self::Skipped => "ci-skipped",
+            Self::Queued => "watch",
+            Self::Running => "in-progress",
+            Self::Waiting => "review",
+            Self::Success => "checkmark",
+            Self::Failure => "x",
+            Self::Cancelled => "cancelled",
+            Self::Skipped => "skipped",
         }
     }
 

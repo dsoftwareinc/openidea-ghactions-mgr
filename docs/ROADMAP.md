@@ -10,8 +10,7 @@ OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
   built from public, open-source code. The free/licensed split of the JetBrains plugin has no equivalent, so this plan
   leaves it out. *To decide: which licensed features to offer here at all.*
 - **`gh` does the hard parts**: sign-in, tokens, proxies, Enterprise servers and encrypting secrets.
-- **Panes are plain text.** The declarative log pane has no colours, folding, or jump to the next error. A log like the
-  JetBrains one needs a web page (phase 2).
+- **The tool window is a web page** since 0.2.0: the IDE's own lists take only its icons, and its detail pane only text.
 - **Dialogs** are either a chain of simple prompts or a web page from the package.
 
 ## Phase 1: watch (done, 0.1.0)

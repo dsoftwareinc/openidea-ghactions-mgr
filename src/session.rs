@@ -1,18 +1,18 @@
 //! What the tool window knows about one project's repository, and how it shows it.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
-use openidea_plugin::details::{Pane, Tab};
-use openidea_plugin::views::{Body, Button, TreeItem, View};
+use serde_json::{Value, json};
 
 use crate::gh::{Request, Running};
-use crate::joblog::{JobLog, tail};
+use crate::joblog::JobLog;
 use crate::model::{Job, Millis, Repo, Run, State, Step, ago};
 
 /// Logs kept in memory, oldest dropped first.
 const MAX_LOG_BYTES: usize = 32 << 20;
 
-/// A tree item's key: `run:<run>`, `job:<run>:<job>` or `step:<run>:<job>:<number>`.
+/// What the page names a thing by: `run:<run>`, `job:<run>:<job>` or
+/// `step:<run>:<job>:<number>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Run(u64),
@@ -44,10 +44,28 @@ impl std::fmt::Display for Key {
     }
 }
 
-struct Jobs {
+/// The jobs of a run.
+struct OfRun<T> {
     /// The run's `updated_at` when they were asked for: they are outdated once it changes.
     updated_at: String,
-    jobs: Result<Vec<Job>, String>,
+    items: Result<Vec<T>, String>,
+}
+
+/// Keeps what is already there when only an update of it failed.
+fn store<T>(
+    all: &mut BTreeMap<u64, OfRun<T>>,
+    run: u64,
+    updated_at: String,
+    items: Result<Vec<T>, String>,
+) {
+    if items.is_ok() || all.get(&run).is_none_or(|old| old.items.is_err()) {
+        all.insert(run, OfRun { updated_at, items });
+    }
+}
+
+fn is_current<T>(all: &BTreeMap<u64, OfRun<T>>, run: &Run) -> bool {
+    all.get(&run.id)
+        .is_some_and(|of| run.completed() && of.updated_at == run.updated_at)
 }
 
 pub struct Session {
@@ -56,9 +74,13 @@ pub struct Session {
     runs: Option<Vec<Run>>,
     /// Why the last load of the repository or its runs failed.
     error: Option<String>,
-    jobs: BTreeMap<u64, Jobs>,
+    jobs: BTreeMap<u64, OfRun<Job>>,
     logs: VecDeque<(u64, Result<JobLog, String>)>,
-    expanded: BTreeSet<String>,
+    /// The run and job selected in the page.
+    run: Option<u64>,
+    job: Option<u64>,
+    /// The job whose log the page has.
+    log_sent: Option<u64>,
     pub queue: VecDeque<Request>,
     pub running: Vec<Running>,
     /// When the timer that reads the answers fires, while one is set.
@@ -79,7 +101,9 @@ impl Session {
             error: None,
             jobs: BTreeMap::new(),
             logs: VecDeque::new(),
-            expanded: BTreeSet::new(),
+            run: None,
+            job: None,
+            log_sent: None,
             queue: VecDeque::new(),
             running: Vec::new(),
             poll_due: None,
@@ -113,7 +137,7 @@ impl Session {
     /// Asks for the runs again. By hand, what failed before is tried again too.
     pub fn refresh(&mut self, by_hand: bool) {
         if by_hand {
-            self.jobs.retain(|_, j| j.jobs.is_ok());
+            self.jobs.retain(|_, j| j.items.is_ok());
             self.logs.retain(|(_, log)| log.is_ok());
         }
         self.request(match self.repo {
@@ -149,10 +173,9 @@ impl Session {
             }
             Request::Jobs { run, updated_at } => {
                 let jobs = answer.and_then(|a| lines(&a));
-                // Keep showing the jobs already there when only an update of them failed.
-                let had = self.jobs.get(&run).is_some_and(|j| j.jobs.is_ok());
-                if jobs.is_ok() || !had {
-                    self.jobs.insert(run, Jobs { updated_at, jobs });
+                store(&mut self.jobs, run, updated_at, jobs);
+                if self.run == Some(run) {
+                    self.need_details();
                 }
                 false
             }
@@ -169,24 +192,11 @@ impl Session {
 
     fn set_runs(&mut self, runs: Vec<Run>) {
         self.error = None;
-        self.jobs.retain(|id, _| runs.iter().any(|r| r.id == *id));
-        self.expanded.retain(|key| match Key::parse(key) {
-            Some(Key::Run(run) | Key::Job(run, _) | Key::Step(run, ..)) => {
-                runs.iter().any(|r| r.id == run)
-            }
-            None => false,
-        });
+        let listed = |id: &u64| runs.iter().any(|r| r.id == *id);
+        self.jobs.retain(|id, _| listed(id));
+        self.run = self.run.filter(listed);
         self.runs = Some(runs);
-        let open: Vec<_> = self
-            .runs
-            .iter()
-            .flatten()
-            .map(|r| r.id)
-            .filter(|&id| self.is_open(Key::Run(id)))
-            .collect();
-        for run in open {
-            self.need_jobs(run);
-        }
+        self.need_of_run();
     }
 
     fn trim_logs(&mut self) {
@@ -197,47 +207,58 @@ impl Session {
         }
     }
 
-    fn is_open(&self, key: Key) -> bool {
-        self.expanded.contains(&key.to_string())
+    pub fn select_run(&mut self, run: u64) {
+        if self.run != Some(run) {
+            self.run = self.find_run(run).map(|r| r.id);
+            self.job = None;
+        }
+        self.need_of_run();
     }
 
-    /// Asks for the jobs of a run, unless the ones there are still right.
-    fn need_jobs(&mut self, run: u64) {
-        let Some(run) = self.find_run(run) else {
+    pub fn select_job(&mut self, job: u64) {
+        self.job = Some(job);
+        self.need_details();
+    }
+
+    /// The page is new, or has another job's log: it needs the log again.
+    pub fn forget_page(&mut self) {
+        self.log_sent = None;
+    }
+
+    /// Asks for the jobs of the selected run, unless the ones there are still right.
+    fn need_of_run(&mut self) {
+        let Some(run) = self.run.and_then(|run| self.find_run(run)) else {
+            self.job = None;
             return;
         };
-        let current = self
-            .jobs
-            .get(&run.id)
-            .is_some_and(|j| run.completed() && j.updated_at == run.updated_at);
-        if !current {
-            let request = Request::Jobs {
-                run: run.id,
-                updated_at: run.updated_at.clone(),
-            };
-            self.request(request);
+        let (id, updated_at) = (run.id, run.updated_at.clone());
+        let jobs = is_current(&self.jobs, run);
+        if !jobs {
+            self.request(Request::Jobs {
+                run: id,
+                updated_at,
+            });
         }
+        self.need_details();
     }
 
-    pub fn expand(&mut self, key: &str) {
-        self.expanded.insert(key.to_owned());
-        if let Some(Key::Run(run)) = Key::parse(key) {
-            self.need_jobs(run);
-        }
-    }
-
-    pub fn collapse(&mut self, key: &str) {
-        self.expanded.remove(key);
-    }
-
-    /// Asks for what the detail pane of an item needs.
-    pub fn select(&mut self, key: &str) {
-        let (Some(Key::Job(run, job)) | Some(Key::Step(run, job, _))) = Key::parse(key) else {
+    /// Asks for the log of the selected job, once it has finished.
+    fn need_details(&mut self) {
+        let (Some(run), Some(id)) = (self.run, self.job) else {
             return;
         };
-        let finished = self.job(run, job).is_some_and(Job::completed);
-        if finished && self.log(job).is_none() {
-            self.request(Request::Log { job });
+        let Some(job) = self.job(run, id) else {
+            // Running a job again gives it another id.
+            if self.jobs.get(&run).is_some_and(|j| j.items.is_ok()) {
+                self.job = None;
+            }
+            return;
+        };
+        if !job.completed() {
+            return;
+        }
+        if self.log(id).is_none() {
+            self.request(Request::Log { job: id });
         }
     }
 
@@ -245,22 +266,26 @@ impl Session {
         self.runs.iter().flatten().find(|r| r.id == id)
     }
 
-    fn find_job(&self, id: u64) -> Option<&Job> {
+    fn known_jobs(&self) -> impl Iterator<Item = &Job> {
         self.jobs
             .values()
-            .filter_map(|j| j.jobs.as_ref().ok())
+            .filter_map(|j| j.items.as_ref().ok())
             .flatten()
-            .find(|j| j.id == id)
+    }
+
+    fn find_job(&self, id: u64) -> Option<&Job> {
+        self.known_jobs().find(|j| j.id == id)
     }
 
     fn job(&self, run: u64, id: u64) -> Option<&Job> {
-        self.jobs
-            .get(&run)?
-            .jobs
-            .as_ref()
-            .ok()?
-            .iter()
-            .find(|j| j.id == id)
+        let jobs = self.jobs.get(&run)?.items.as_ref().ok()?;
+        jobs.iter().find(|j| j.id == id)
+    }
+
+    /// The selected job, or else the selected run.
+    pub fn selected(&self) -> Option<Key> {
+        let run = self.run?;
+        Some(self.job.map_or(Key::Run(run), |job| Key::Job(run, job)))
     }
 
     fn log(&self, job: u64) -> Option<&Result<JobLog, String>> {
@@ -271,11 +296,11 @@ impl Session {
     }
 
     /// The page of an item on GitHub, or of the repository's runs.
-    pub fn url(&self, key: Option<&str>) -> Option<String> {
+    pub fn url(&self, key: Option<Key>) -> Option<String> {
         let Some(key) = key else {
             return Some(format!("{}/actions", self.repo.as_ref()?.url));
         };
-        match Key::parse(key)? {
+        match key {
             Key::Run(run) => Some(self.find_run(run)?.html_url.clone()),
             Key::Job(run, job) => self.job(run, job)?.html_url.clone(),
             Key::Step(run, job, step) => Some(format!(
@@ -285,160 +310,139 @@ impl Session {
         }
     }
 
-    // --- drawing ---------------------------------------------------------------------
+    // --- what the page shows -----------------------------------------------------------
 
-    pub fn view(&self, now: Millis) -> View {
-        let body = match (&self.runs, &self.error) {
-            (Some(runs), _) if runs.is_empty() => {
-                Body::Message("This repository has no workflow runs.".into())
-            }
-            (Some(runs), _) => Body::Tree(self.tree(runs, now)),
-            (None, Some(error)) => Body::Message(error.clone()),
-            (None, None) => Body::Message("Loading workflow runs…".into()),
+    /// Everything but the log.
+    pub fn state(&self, now: Millis) -> Value {
+        let message = match (&self.runs, &self.error) {
+            (Some(runs), _) if runs.is_empty() => Some("This repository has no workflow runs."),
+            (Some(_), _) => None,
+            (None, Some(error)) => Some(error.as_str()),
+            (None, None) => Some("Loading workflow runs…"),
         };
-        let mut view = View::new(body)
-            .button(Button::new("refresh", "Refresh").icon("refresh"))
-            .button(
-                Button::new("open-on-github", "Open Actions on GitHub")
-                    .icon("web")
-                    .enabled(self.repo.is_some()),
-            );
-        if let Some(repo) = &self.repo {
-            view = view.status(&match (&self.error, &self.runs) {
-                (Some(error), Some(_)) => format!("{}: could not refresh. {error}", repo.name),
-                _ => repo.name.clone(),
-            });
-        }
-        view
+        let runs: Vec<_> = self
+            .runs
+            .iter()
+            .flatten()
+            .map(|r| run_row(r, now))
+            .collect();
+        let run = self.run.and_then(|id| self.find_run(id));
+        let job = run.and_then(|run| self.job(run.id, self.job?));
+        json!({
+            "type": "state",
+            "root": self.root,
+            "message": message,
+            "runs": runs,
+            "run": run.map(|run| json!({
+                "id": run.id,
+                "key": Key::Run(run.id).to_string(),
+                "title": run.display_title,
+                "jobs": section(self.jobs.get(&run.id).map(|j| &j.items), |_, job| job_row(run.id, job, now)),
+                "info": run_info(run, now),
+            })),
+            "job": run.zip(job).map(|(run, job)| json!({
+                "id": job.id,
+                "key": Key::Job(run.id, job.id).to_string(),
+                "title": job.name,
+                "steps": job.steps.iter().map(|s| step_row(s, now)).collect::<Vec<_>>(),
+                "log": self.log_message(job),
+                "info": job_info(job, now),
+            })),
+        })
     }
 
-    fn tree(&self, runs: &[Run], now: Millis) -> Vec<TreeItem> {
-        let mut items = Vec::new();
-        for run in runs {
-            let key = Key::Run(run.id);
-            let open = self.is_open(key);
-            let detail = [
-                Some(
-                    run.name.clone().unwrap_or_else(|| "workflow".into())
-                        + &format!(" #{}", run.run_number),
-                ),
-                run.head_branch.clone(),
-                Some(run.event.clone()),
-                shown_state(run.state()),
-                run.duration(now),
-                ago(
-                    run.run_started_at.as_deref().unwrap_or(&run.updated_at),
-                    now,
-                ),
-            ];
-            items.push(
-                TreeItem::new(&key.to_string(), &run.display_title)
-                    .icon(run.state().icon())
-                    .detail(&dotted(detail))
-                    .expandable(open),
-            );
-            if !open {
-                continue;
-            }
-            let parent = key.to_string();
-            let note = |text: &str, icon: &str| {
-                TreeItem::new(&format!("note:{parent}"), text)
-                    .parent(&parent)
-                    .icon(icon)
-            };
-            match self.jobs.get(&run.id).map(|j| &j.jobs) {
-                None => items.push(note("Loading jobs…", "ci-pending")),
-                Some(Err(e)) => items.push(note(e, "error")),
-                Some(Ok(jobs)) if jobs.is_empty() => items.push(note("No jobs", "ci-skipped")),
-                Some(Ok(jobs)) => jobs
-                    .iter()
-                    .for_each(|job| self.job_items(run.id, job, now, &mut items)),
-            }
-        }
-        items
-    }
-
-    fn job_items(&self, run: u64, job: &Job, now: Millis, items: &mut Vec<TreeItem>) {
-        let key = Key::Job(run, job.id);
-        let open = self.is_open(key);
-        let mut item = TreeItem::new(&key.to_string(), &job.name)
-            .parent(&Key::Run(run).to_string())
-            .icon(job.state().icon())
-            .detail(&dotted([shown_state(job.state()), job.duration(now)]));
-        if !job.steps.is_empty() {
-            item = item.expandable(open);
-        }
-        items.push(item);
-        if open {
-            items.extend(job.steps.iter().map(|step| {
-                TreeItem::new(&Key::Step(run, job.id, step.number).to_string(), &step.name)
-                    .parent(&key.to_string())
-                    .icon(step.state().icon())
-                    .detail(&dotted([shown_state(step.state()), step.duration(now)]))
-            }));
-        }
-    }
-
-    /// The tabs beside the tree for the selected item.
-    pub fn detail(&self, key: &str, now: Millis) -> Vec<Tab> {
-        match Key::parse(key) {
-            Some(Key::Run(id)) => self
-                .find_run(id)
-                .map(|run| vec![Tab::new("info", "Run", run_info(run, now))]),
-            Some(Key::Job(run, id)) => self.job(run, id).map(|job| self.job_tabs(job, now)),
-            Some(Key::Step(run, id, number)) => self.job(run, id).and_then(|job| {
-                let step = job.steps.iter().find(|s| s.number == number)?;
-                Some(vec![Tab::new(
-                    "log",
-                    "Step Log",
-                    self.log_pane(job, |log| step_text(log, step)),
-                )])
-            }),
-            None => None,
-        }
-        .unwrap_or_default()
-    }
-
-    fn job_tabs(&self, job: &Job, now: Millis) -> Vec<Tab> {
-        let mut tabs = Vec::new();
-        if let Some(step) = job.steps.iter().find(|s| s.state() == State::Failure) {
-            tabs.push(Tab::new(
-                "failed",
-                "Failed Step",
-                self.log_pane(job, |log| step_text(log, step)),
-            ));
-        }
-        tabs.push(Tab::new(
-            "log",
-            "Full Log",
-            self.log_pane(job, JobLog::full_text),
-        ));
-        tabs.push(Tab::new("info", "Job", job_info(job, now)));
-        tabs
-    }
-
-    fn log_pane(&self, job: &Job, text: impl FnOnce(&JobLog) -> String) -> Pane {
+    /// Why there is no log to show, if there is none.
+    fn log_message(&self, job: &Job) -> Option<&str> {
         match self.log(job.id) {
-            _ if !job.completed() => {
-                Pane::Message("GitHub makes the log available when the job finishes.".into())
+            _ if !job.completed() => Some("GitHub makes the log available when the job finishes."),
+            None => Some("Loading the log…"),
+            Some(Err(e)) if e.contains("HTTP 404") || e.contains("HTTP 410") => {
+                Some("GitHub has no log for this job: it never ran, or its log expired.")
             }
-            None => Pane::Message("Loading the log…".into()),
-            Some(Err(e)) if e.contains("HTTP 404") || e.contains("HTTP 410") => Pane::Message(
-                "GitHub has no log for this job: it never ran, or its log expired.".into(),
-            ),
-            Some(Err(e)) => Pane::Message(e.clone()),
-            Some(Ok(log)) => match text(log) {
-                t if t.is_empty() => Pane::Message("Nothing was logged.".into()),
-                t => Pane::Text(t),
-            },
+            Some(Err(e)) => Some(e),
+            Some(Ok(log)) if log.bytes() == 0 => Some("Nothing was logged."),
+            Some(Ok(_)) => None,
+        }
+    }
+
+    /// The selected job's log, unless the page already has it. It is large, so it goes apart from the rest.
+    pub fn take_log(&mut self, now: Millis) -> Option<Value> {
+        let id = self.job.filter(|_| self.log_sent != self.job)?;
+        let Some(Ok(log)) = self.log(id) else {
+            return None;
+        };
+        let steps: Vec<_> = log
+            .shown()
+            .into_iter()
+            .map(|(step, text)| {
+                let mut row = step_row(step, now);
+                row["text"] = text.into();
+                row
+            })
+            .collect();
+        let message = json!({"type": "log", "root": self.root, "job": id, "steps": steps});
+        self.log_sent = Some(id);
+        Some(message)
+    }
+
+    pub fn status(&self) -> Option<String> {
+        let repo = self.repo.as_ref()?;
+        Some(match (&self.error, &self.runs) {
+            (Some(error), Some(_)) => format!("{}: could not refresh. {error}", repo.name),
+            _ => repo.name.clone(),
+        })
+    }
+}
+
+/// A list that may still be loading, or have failed to.
+fn section<T>(items: Option<&Result<Vec<T>, String>>, row: impl Fn(usize, &T) -> Value) -> Value {
+    match items {
+        None => json!({"message": "Loading…"}),
+        Some(Err(e)) => json!({"message": e}),
+        Some(Ok(items)) => {
+            let rows: Vec<_> = items.iter().enumerate().map(|(i, t)| row(i, t)).collect();
+            json!({"items": rows})
         }
     }
 }
 
-fn step_text(log: &JobLog, step: &Step) -> String {
-    log.step(step.number)
-        .map(|s| tail(&s.text))
-        .unwrap_or_default()
+fn run_row(run: &Run, now: Millis) -> Value {
+    let workflow = run.name.as_deref().unwrap_or("workflow");
+    let started = run.run_started_at.as_deref().unwrap_or(&run.updated_at);
+    json!({
+        "id": run.id,
+        "key": Key::Run(run.id).to_string(),
+        "title": run.display_title,
+        "icon": run.state().icon(),
+        "detail": dotted([
+            Some(format!("{workflow} #{}", run.run_number)),
+            run.head_branch.clone(),
+            Some(run.event.clone()),
+            shown_state(run.state()),
+            run.duration(now),
+            ago(started, now),
+        ]),
+    })
+}
+
+fn job_row(run: u64, job: &Job, now: Millis) -> Value {
+    json!({
+        "id": job.id,
+        "key": Key::Job(run, job.id).to_string(),
+        "title": job.name,
+        "icon": job.state().icon(),
+        "detail": dotted([shown_state(job.state()), job.duration(now)]),
+    })
+}
+
+fn step_row(step: &Step, now: Millis) -> Value {
+    json!({
+        "number": step.number,
+        "title": step.name,
+        "icon": step.state().icon(),
+        "failed": step.state() == State::Failure,
+        "detail": dotted([shown_state(step.state()), step.duration(now)]),
+    })
 }
 
 /// `passed` goes without saying: the icon shows it, and most items are.
@@ -450,7 +454,7 @@ fn dotted<const N: usize>(parts: [Option<String>; N]) -> String {
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-fn run_info(run: &Run, now: Millis) -> Pane {
+fn run_info(run: &Run, now: Millis) -> Value {
     info(&[
         ("Title", Some(run.display_title.clone())),
         ("Workflow", run.name.clone()),
@@ -467,7 +471,7 @@ fn run_info(run: &Run, now: Millis) -> Pane {
     ])
 }
 
-fn job_info(job: &Job, now: Millis) -> Pane {
+fn job_info(job: &Job, now: Millis) -> Value {
     info(&[
         ("Job", Some(job.name.clone())),
         ("Status", Some(job.state().label().into())),
@@ -483,11 +487,11 @@ fn job_info(job: &Job, now: Millis) -> Pane {
     ])
 }
 
-fn info(rows: &[(&str, Option<String>)]) -> Pane {
-    let shown = rows
-        .iter()
-        .filter_map(|(name, value)| Some(format!("{name:<11}{}\n", value.as_ref()?)));
-    Pane::Text(shown.collect())
+/// The rows that have a value.
+fn info(rows: &[(&str, Option<String>)]) -> Value {
+    rows.iter()
+        .filter_map(|(name, value)| Some(json!([name, value.as_ref()?])))
+        .collect()
 }
 
 /// Reads an object per line, as `gh api --jq` prints them.

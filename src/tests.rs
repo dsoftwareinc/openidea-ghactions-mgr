@@ -1,13 +1,12 @@
-//! Drives the plugin as the IDE does (draw, click, timers) with a `gh` made of canned answers.
+//! Drives the plugin as the IDE and its page do (draw, messages, timers) with a `gh` made of canned answers.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use openidea_plugin::details::Pane;
 use openidea_plugin::host::Chunk;
 use openidea_plugin::mock::MockHost;
-use openidea_plugin::views::{Body, TreeItem};
+use serde_json::{Value, json};
 
 use super::*;
 use crate::gh::Proc;
@@ -122,24 +121,58 @@ impl Ide {
             .unwrap()
     }
 
-    fn tree(&mut self) -> Vec<TreeItem> {
-        match self.draw().body {
-            Body::Tree(items) => items,
-            body => panic!("{body:?}"),
-        }
+    /// The last message of a type that the page got.
+    fn last(&self, kind: &str) -> Option<Value> {
+        let messages = self.mock.view_messages();
+        messages
+            .iter()
+            .rev()
+            .map(|(_, text)| serde_json::from_str::<Value>(text).unwrap())
+            .find(|m| m["type"] == kind)
     }
 
-    fn message(&mut self) -> String {
-        match self.draw().body {
-            Body::Message(text) => text,
-            body => panic!("{body:?}"),
-        }
+    /// What the page shows after drawing.
+    fn state(&mut self) -> Value {
+        self.draw();
+        self.last("state").unwrap()
     }
 
-    fn send(&mut self, event: ViewEvent) {
+    fn log(&mut self) -> Option<Value> {
+        self.draw();
+        self.last("log")
+    }
+
+    fn logs_sent(&self) -> usize {
+        let messages = self.mock.view_messages();
+        messages
+            .iter()
+            .filter(|(_, m)| m.contains(r#""type":"log""#))
+            .count()
+    }
+
+    fn handle(&mut self, event: ViewEvent) {
         self.plugin
             .handle(VIEW, event, &self.mock.invocation())
             .unwrap();
+    }
+
+    /// The user does something in the page.
+    fn send(&mut self, message: Value) {
+        self.handle(ViewEvent::Message(message.to_string()));
+    }
+
+    fn select(&mut self, run: u64, job: Option<u64>) {
+        self.send(json!({"op": "run", "id": run}));
+        self.settle();
+        if let Some(job) = job {
+            self.send(json!({"op": "job", "id": job}));
+            self.settle();
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.handle(ViewEvent::Button("refresh".into()));
+        self.settle();
     }
 
     fn fire(&mut self, timer: &str) {
@@ -167,128 +200,102 @@ impl Ide {
         ide.gh.calls();
         ide
     }
-
-    fn pane(&mut self, key: &str, tab: &str) -> Pane {
-        let tabs = self
-            .plugin
-            .detail(VIEW, key, &self.mock.invocation())
-            .unwrap();
-        tabs.into_iter()
-            .find(|t| t.id == tab)
-            .unwrap_or_else(|| panic!("no tab {tab}"))
-            .body
-    }
-}
-
-fn expand(key: &str) -> ViewEvent {
-    ViewEvent::Expand(key.into())
 }
 
 #[test]
 fn lists_runs() {
     let mut ide = Ide::new();
-    assert_eq!(ide.message(), "Loading workflow runs…");
+    assert_eq!(ide.state()["message"], "Loading workflow runs…");
     ide.settle();
-    let items = ide.tree();
+    let state = ide.state();
+    assert_eq!(state["message"], Value::Null);
+    assert_eq!(state["runs"][0]["key"], "run:2");
+    assert_eq!(state["runs"][0]["icon"], "in-progress");
+    let failed = &state["runs"][1];
     assert_eq!(
-        items.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(),
-        ["run:2", "run:1"]
+        (&failed["title"], &failed["icon"]),
+        (&json!("Fix 1"), &json!("x"))
     );
-    assert_eq!(
-        (items[1].label.as_str(), items[1].icon.as_deref()),
-        ("Fix 1", Some("test-failed"))
-    );
-    let detail = items[1].detail.as_deref().unwrap();
+    let detail = failed["detail"].as_str().unwrap();
     assert!(
         detail.starts_with("Unit tests #1 · main · push · failed · 1m 0s · "),
         "{detail}"
     );
+    assert_eq!(state["run"], Value::Null);
     assert_eq!(ide.draw().status.as_deref(), Some("o/r"));
-    assert!(ide.mock.timers()["refresh:0"] == 30_000);
+    assert_eq!(ide.mock.timers()["refresh:0"], 30_000);
 }
 
 #[test]
-fn expands_a_run_into_jobs_and_steps() {
+fn a_run_shows_its_jobs() {
     let mut ide = Ide::loaded();
-    ide.send(expand("run:1"));
-    assert_eq!(ide.tree()[2].label, "Loading jobs…");
+    ide.send(json!({"op": "run", "id": 1}));
+    assert_eq!(ide.state()["run"]["jobs"], json!({"message": "Loading…"}));
     ide.settle();
-    ide.send(expand("job:1:7"));
-    let items = ide.tree();
+    let run = ide.state()["run"].take();
+    assert_eq!(run["title"], "Fix 1");
+    let jobs = run["jobs"]["items"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1);
     assert_eq!(
-        items
-            .iter()
-            .map(|i| (i.key.as_str(), i.parent.as_deref()))
-            .collect::<Vec<_>>(),
-        [
-            ("run:2", None),
-            ("run:1", None),
-            ("job:1:7", Some("run:1")),
-            ("step:1:7:1", Some("job:1:7")),
-            ("step:1:7:2", Some("job:1:7")),
-        ]
+        (&jobs[0]["title"], &jobs[0]["icon"]),
+        (&json!("test"), &json!("x"))
     );
-    ide.send(ViewEvent::Collapse("run:1".into()));
-    assert_eq!(ide.tree().len(), 2);
+    assert_eq!(jobs[0]["detail"], "failed · 9s");
+    assert!(
+        run["info"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["Actor", "me"])),
+        "{run}"
+    );
+
     ide.gh.calls();
-    ide.send(expand("run:1"));
+    ide.select(2, None);
+    ide.gh.calls();
+    ide.select(1, None);
     assert!(
         ide.gh.calls().is_empty(),
-        "the jobs of a finished run don't change"
+        "what a finished run has doesn't change"
     );
 }
 
 #[test]
-fn shows_logs_by_job_and_step() {
+fn a_job_shows_its_log() {
     let mut ide = Ide::loaded();
-    ide.send(expand("run:1"));
+    ide.select(1, None);
+    ide.send(json!({"op": "job", "id": 7}));
+    assert_eq!(ide.state()["job"]["log"], "Loading the log…");
     ide.settle();
-    ide.send(ViewEvent::Select("job:1:7".into()));
-    assert_eq!(
-        ide.pane("job:1:7", "log"),
-        Pane::Message("Loading the log…".into())
-    );
-    ide.settle();
-    let step = Pane::Text("▾ Run make\nError: boom\n".into());
-    assert_eq!(ide.pane("job:1:7", "failed"), step);
-    assert_eq!(ide.pane("step:1:7:2", "log"), step);
-    let Pane::Text(full) = ide.pane("job:1:7", "log") else {
-        panic!()
-    };
-    assert!(
-        full.starts_with("── Set up job (passed) ──\nhello\n"),
-        "{full}"
-    );
-    let Pane::Text(info) = ide.pane("job:1:7", "info") else {
-        panic!()
-    };
-    assert!(
-        info.contains("Labels     ubuntu-latest\n") && !info.contains("Runner"),
-        "{info}"
-    );
-    assert_eq!(
-        ide.gh
-            .calls()
-            .iter()
-            .filter(|c| c.contains("/logs"))
-            .count(),
-        1,
-        "a log is read once"
-    );
+    let job = ide.state()["job"].take();
+    assert_eq!(job["log"], Value::Null);
+    let info = job["info"].as_array().unwrap();
+    assert!(info.contains(&json!(["Labels", "ubuntu-latest"])));
+    assert!(!info.iter().any(|row| row[0] == "Runner"), "{info:?}");
+
+    let log = ide.log().unwrap();
+    assert_eq!(log["job"], 7);
+    assert_eq!(log["steps"][0]["text"], "hello\n");
+    assert_eq!(log["steps"][1]["text"], "▾ Run make\nError: boom\n");
+    assert_eq!(log["steps"][1]["failed"], true);
+    assert_eq!(ide.logs_sent(), 1, "drawing doesn't send the log again");
+    ide.send(json!({"op": "ready"}));
+    ide.draw();
+    assert_eq!(ide.logs_sent(), 2, "a page that was loaded again needs it");
+    let calls = ide.gh.calls();
+    assert_eq!(calls.iter().filter(|c| c.contains("/logs")).count(), 1);
 }
 
 #[test]
 fn an_unfinished_job_has_no_log_until_it_ends() {
     let mut ide = Ide::loaded();
     ide.gh.set("runs/2/jobs", Ok(job("in_progress", "")));
-    ide.send(expand("run:2"));
-    ide.settle();
-    ide.send(ViewEvent::Select("job:2:7".into()));
-    let Pane::Message(text) = ide.pane("job:2:7", "log") else {
-        panic!()
-    };
+    ide.select(2, Some(7));
+    let job_shown = ide.state()["job"].take();
+    let text = job_shown["log"].as_str().unwrap();
     assert!(text.contains("when the job finishes"), "{text}");
-    assert!(!ide.gh.calls().iter().any(|c| c.contains("/logs")));
+    assert_eq!(job_shown["steps"][1]["title"], "Run make");
+    let calls = ide.gh.calls();
+    assert!(!calls.iter().any(|c| c.contains("/logs")));
 
     ide.gh.set("runs/2/jobs", Ok(job("completed", "success")));
     ide.gh.set(
@@ -297,16 +304,13 @@ fn an_unfinished_job_has_no_log_until_it_ends() {
     );
     ide.fire("refresh:0");
     ide.settle();
-    ide.pane("job:2:7", "log");
-    ide.settle();
-    assert!(matches!(ide.pane("job:2:7", "log"), Pane::Text(_)));
+    assert_eq!(ide.log().unwrap()["job"], 7, "it comes by itself");
 }
 
 #[test]
 fn refreshes_only_what_can_change_and_only_while_shown() {
     let mut ide = Ide::loaded();
-    ide.send(expand("run:1"));
-    ide.settle();
+    ide.select(1, Some(7));
     ide.draw();
     ide.gh.calls();
     ide.fire("refresh:0");
@@ -333,12 +337,10 @@ fn a_failed_refresh_keeps_the_runs() {
         "actions/runs?",
         Err("error connecting to api.github.com".into()),
     );
-    ide.send(ViewEvent::Button("refresh".into()));
-    ide.settle();
-    let view = ide.draw();
-    assert!(matches!(view.body, Body::Tree(_)));
+    ide.refresh();
+    assert_eq!(ide.state()["runs"].as_array().unwrap().len(), 2);
     assert_eq!(
-        view.status.unwrap(),
+        ide.draw().status.unwrap(),
         "o/r: could not refresh. error connecting to api.github.com"
     );
     assert!(
@@ -353,54 +355,80 @@ fn says_what_is_missing() {
     ide.gh.set("repo view", Err("no git remotes found".into()));
     ide.draw();
     ide.settle();
-    assert_eq!(ide.message(), "This project has no git remote on GitHub.");
+    assert_eq!(
+        ide.state()["message"],
+        "This project has no git remote on GitHub."
+    );
 
     ide.gh.set(
         "repo view",
         Ok(r#"{"nameWithOwner":"o/r","url":"https://github.com/o/r"}"#.into()),
     );
-    ide.send(ViewEvent::Button("refresh".into()));
-    ide.settle();
-    assert_eq!(ide.tree().len(), 2);
+    ide.refresh();
+    assert_eq!(ide.state()["runs"].as_array().unwrap().len(), 2);
 
     ide.mock.set_project_root(None);
-    assert_eq!(ide.message(), "Open a project to see its workflow runs.");
+    assert_eq!(
+        ide.draw().body,
+        Body::Message("Open a project to see its workflow runs.".into())
+    );
 }
 
 #[test]
-fn an_expired_log_is_explained_and_tried_again_by_hand() {
+fn what_failed_to_load_is_explained_and_tried_again_by_hand() {
     let mut ide = Ide::loaded();
-    ide.gh
-        .set("jobs/7/logs", Err("gh: Not Found (HTTP 404)".into()));
-    ide.send(expand("run:1"));
-    ide.settle();
-    ide.send(ViewEvent::Select("job:1:7".into()));
-    ide.settle();
-    let Pane::Message(text) = ide.pane("job:1:7", "log") else {
-        panic!()
-    };
+    let missing = || Err("gh: Not Found (HTTP 404)".to_owned());
+    ide.gh.set("jobs/7/logs", missing());
+    ide.select(1, Some(7));
+    let state = ide.state();
+    let text = state["job"]["log"].as_str().unwrap();
     assert!(text.contains("expired"), "{text}");
     ide.gh.set("jobs/7/logs", Ok(LOG.into()));
-    ide.send(ViewEvent::Button("refresh".into()));
-    ide.pane("job:1:7", "log");
-    ide.settle();
-    assert!(matches!(ide.pane("job:1:7", "log"), Pane::Text(_)));
+    ide.refresh();
+    let state = ide.state();
+    assert_eq!(state["job"]["log"], Value::Null);
+    assert!(ide.log().is_some());
+}
+
+/// Running a job again gives it another id.
+#[test]
+fn a_job_that_is_gone_is_no_longer_selected() {
+    let mut ide = Ide::loaded();
+    ide.gh.set("runs/2/jobs", Ok(job("in_progress", "")));
+    ide.select(2, Some(7));
+    let again = job("in_progress", "").replace("\"id\":7", "\"id\":8");
+    ide.gh.set("runs/2/jobs", Ok(again));
+    ide.refresh();
+    let state = ide.state();
+    assert_eq!(state["run"]["jobs"]["items"][0]["id"], 8);
+    assert_eq!(state["job"], Value::Null);
 }
 
 #[test]
 fn opens_pages_on_github() {
     let mut ide = Ide::loaded();
-    ide.send(expand("run:1"));
-    ide.settle();
-    let session = &ide.plugin.sessions[0];
-    let url = |key| session.url(key).unwrap();
-    assert_eq!(url(None), "https://github.com/o/r/actions");
-    assert_eq!(url(Some("run:1")), "https://github.com/o/r/actions/runs/1");
+    let command = |ide: &mut Ide| {
+        ide.plugin
+            .run_command("open-on-github", &ide.mock.invocation(), None)
+            .unwrap()
+    };
+    command(&mut ide);
+    ide.select(1, None);
+    command(&mut ide);
+    ide.select(1, Some(7));
+    command(&mut ide);
+    ide.send(json!({"op": "open", "key": "step:1:7:2"}));
+    ide.handle(ViewEvent::Button("open-on-github".into()));
     assert_eq!(
-        url(Some("step:1:7:2")),
-        "https://github.com/o/r/actions/runs/1/job/7#step:2:1"
+        ide.mock.opened_urls(),
+        [
+            "https://github.com/o/r/actions",
+            "https://github.com/o/r/actions/runs/1",
+            "https://github.com/o/r/actions/runs/1/job/7",
+            "https://github.com/o/r/actions/runs/1/job/7#step:2:1",
+            "https://github.com/o/r/actions",
+        ]
     );
-    assert_eq!(session.url(Some("note:run:1")), None);
 }
 
 /// Setting a timer again replaces it, so frequent drawing would put off reading the answers for ever.
@@ -456,36 +484,26 @@ fn live() {
     ide.plugin.spawner = Box::new(Real(dir));
     ide.draw();
     ide.settle();
-    let runs = ide.tree();
+    let runs = ide.state()["runs"].as_array().unwrap().clone();
     let done = runs
         .iter()
-        .find(|r| r.icon.as_deref() == Some("test-passed"))
+        .find(|r| r["icon"] == "checkmark")
         .expect("a run that passed");
-    ide.send(expand(&done.key));
+    ide.send(json!({"op": "run", "id": done["id"]}));
     ide.settle();
-    let job = ide
-        .tree()
-        .into_iter()
-        .find(|i| i.key.starts_with("job:"))
-        .expect("a job");
-    ide.send(ViewEvent::Select(job.key.clone()));
+    let run = ide.state()["run"].take();
+    let job = &run["jobs"]["items"][0];
+    ide.send(json!({"op": "job", "id": job["id"]}));
     ide.settle();
-    let Pane::Text(log) = ide.pane(&job.key, "log") else {
-        panic!("no log")
-    };
-    println!(
-        "{} runs; {} — {}\n{}",
-        runs.len(),
-        done.label,
-        done.detail.as_deref().unwrap(),
-        job.label
-    );
-    println!(
-        "{}",
-        log.lines()
-            .filter(|l| l.starts_with("──"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
-    assert!(log.starts_with("── Set up job"));
+    let log = ide.log().expect("a log");
+    println!("{} runs; {done:#}\n{run:#}", runs.len());
+    for step in log["steps"].as_array().unwrap() {
+        println!(
+            "{}: {}",
+            step["title"],
+            step["text"].as_str().unwrap().len()
+        );
+    }
+    assert_eq!(log["steps"][0]["title"], "Set up job");
+    assert_ne!(log["steps"][0]["text"], "");
 }

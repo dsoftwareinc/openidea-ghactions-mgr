@@ -56,20 +56,19 @@ impl Request {
                 "api".into(),
                 "--hostname".into(),
                 repo.host().into(),
-                format!("repos/{}/actions/{path}", repo.name),
+                format!("repos/{}/{path}", repo.name),
             ]
         };
         let filtered = |path, jq: &str| [api(path), vec!["--jq".into(), jq.into()]].concat();
+        // `--paginate` with `--jq` prints an object per line, for all the pages.
+        let all = |path, jq: &str| [filtered(path, jq), vec!["--paginate".into()]].concat();
         match self {
             Self::Repo => Self::Repo.args(None),
-            Self::Runs { count } => filtered(format!("runs?per_page={count}"), RUN_FIELDS),
-            // `--paginate` with `--jq` prints an object per line, for all the pages.
+            Self::Runs { count } => filtered(format!("actions/runs?per_page={count}"), RUN_FIELDS),
             Self::Jobs { run, .. } => {
-                let mut args = filtered(format!("runs/{run}/jobs?per_page=100"), JOB_FIELDS);
-                args.push("--paginate".into());
-                args
+                all(format!("actions/runs/{run}/jobs?per_page=100"), JOB_FIELDS)
             }
-            Self::Log { job } => api(format!("jobs/{job}/logs")),
+            Self::Log { job } => api(format!("actions/jobs/{job}/logs")),
         }
     }
 }

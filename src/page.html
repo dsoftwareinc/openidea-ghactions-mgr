@@ -1,0 +1,286 @@
+<style>
+  html, body { height: 100%; }
+  body { margin: 0; display: flex; overflow: hidden; }
+  * { box-sizing: border-box; }
+  @keyframes rotate-keyframes { to { transform: rotate(360deg); } }
+  .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; }
+  #runs { flex: 0 0 42%; }
+  #jobs { flex: 1; }
+  .split #jobs { flex: 0 0 34%; }
+  .bar { flex: none; width: 5px; cursor: col-resize; background: linear-gradient(var(--openidea-border), var(--openidea-border)) center / 1px 100% no-repeat; }
+  .row-of-panes { display: flex; flex: 1; min-height: 0; }
+  .scroll { overflow: auto; flex: 1; min-height: 0; outline: none; }
+  .row { display: flex; align-items: center; gap: 6px; padding: 0 8px; min-height: var(--openidea-list-row-height, 24px); white-space: nowrap; cursor: default; }
+  .row:hover { background: var(--openidea-bg-hover); }
+  .row[aria-selected=true] { background: var(--openidea-bg-selected); }
+  .row:focus-visible, button:focus-visible, summary:focus-visible { outline: 1px solid var(--openidea-focus-ring); outline-offset: -1px; }
+  .title { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+  .detail { overflow: hidden; text-overflow: ellipsis; color: var(--openidea-fg-muted); flex: 0 3 auto; }
+  .icon { flex: none; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; }
+  .icon svg { width: 16px; height: 16px; }
+  .icon[data-icon=checkmark] svg, .icon[data-icon=watch] svg { width: 13px; height: 13px; }
+  .message { color: var(--openidea-fg-muted); padding: 16px; text-align: center; margin: auto; white-space: pre-wrap; }
+  .tabs { flex: none; display: flex; align-items: center; border-bottom: 1px solid var(--openidea-border); padding: 0 4px; min-height: 28px; }
+  .tabs button { font: inherit; color: var(--openidea-fg); background: none; border: 0; border-bottom: 2px solid transparent; padding: 5px 9px; white-space: nowrap; }
+  .tabs button:hover { background: var(--openidea-bg-hover); }
+  .tabs button[aria-selected=true] { border-bottom-color: var(--openidea-accent); }
+  .count { color: var(--openidea-fg-muted); margin-left: 4px; }
+  .spacer { flex: 1; min-width: 8px; }
+  .tabs .link, .link { color: var(--openidea-link); background: none; border: 0; font: inherit; cursor: pointer; padding: 2px 4px; white-space: nowrap; }
+  .link:hover { text-decoration: underline; }
+  summary { list-style: none; }
+  summary::before { content: "▸"; width: 10px; color: var(--openidea-fg-muted); }
+  details[open] > summary::before { content: "▾"; }
+  details[open] > summary { position: sticky; top: 0; background: var(--openidea-bg); }
+  .empty > summary::before { content: ""; }
+  pre { margin: 0; padding: 4px 8px 8px 24px; font: calc(var(--openidea-font-size, 13px) - 1px) / 1.45 var(--openidea-font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+  .error { color: var(--openidea-danger); }
+  .warning { color: var(--openidea-warning); }
+  table { border-spacing: 0; padding: 6px 4px; user-select: text; }
+  td { padding: 2px 6px; vertical-align: top; overflow-wrap: anywhere; }
+  td:first-child { color: var(--openidea-fg-muted); white-space: nowrap; }
+  #menu { position: fixed; z-index: 1; background: var(--openidea-bg-elevated, var(--openidea-bg)); border: 1px solid var(--openidea-border); border-radius: 6px; padding: 4px; box-shadow: 0 4px 12px #0004; }
+  #menu button { font: inherit; color: inherit; background: none; border: 0; padding: 4px 12px; border-radius: 4px; }
+  #menu button:hover, #menu button:focus { background: var(--openidea-bg-selected); outline: none; }
+  [hidden] { display: none !important; }
+  /* Docked at a side: one above the other. */
+  @media (max-width: 560px) {
+    body, .row-of-panes { flex-direction: column; }
+    .bar { width: auto; height: 5px; cursor: row-resize; background: linear-gradient(var(--openidea-border), var(--openidea-border)) center / 100% 1px no-repeat; }
+  }
+</style>
+<div id="message" class="message"></div>
+<div id="runs" class="pane" hidden><div class="scroll" role="listbox" aria-label="Workflow runs"></div></div>
+<div class="bar" data-for="runs" hidden></div>
+<div id="run" class="pane" hidden></div>
+<div id="menu" hidden><button>Open on GitHub</button></div>
+<script>
+"use strict";
+const { root, icons } = "{{DATA}}";
+const $ = (selector, from = document) => from.querySelector(selector);
+const post = (message) => openidea.postMessage(JSON.stringify(message));
+
+/** An element with properties and children. Text from GitHub only ever becomes text. */
+function el(tag, props, ...children) {
+  const { data, attrs, ...rest } = props ?? {};
+  const e = Object.assign(document.createElement(tag), rest);
+  Object.assign(e.dataset, data);
+  for (const [name, value] of Object.entries(attrs ?? {})) e.setAttribute(name, value);
+  e.append(...children.filter((c) => c != null));
+  return e;
+}
+
+function icon(name) {
+  const dark = document.documentElement.dataset.theme === "dark" && icons[`${name}_dark`];
+  const e = el("span", { className: "icon", data: { icon: name }, attrs: { "aria-hidden": "true" } });
+  e.innerHTML = dark || icons[name] || ""; // from the plugin's own package
+  return e;
+}
+
+const label = (item) => [icon(item.icon), el("span", { className: "title", textContent: item.title, title: item.title }),
+  el("span", { className: "detail", textContent: item.detail, title: item.detail })];
+
+let state = null;
+let log = null;
+/** What is selected here, to select it again when the plugin was restarted. */
+const selected = { run: null, job: null };
+const tabs = { run: "jobs", job: "log" };
+
+/** Draws into `box` when `value` isn't what it already shows, keeping the scroll position and focus. */
+function update(box, value, draw) {
+  const text = JSON.stringify(value);
+  if (box.shown === text) return;
+  box.shown = text;
+  const { scrollTop } = box;
+  const focused = box.contains(document.activeElement) && document.activeElement.dataset.key;
+  box.replaceChildren(...draw());
+  box.scrollTop = scrollTop;
+  if (focused) $(`[data-key="${CSS.escape(focused)}"]`, box)?.focus({ preventScroll: true });
+}
+
+function list(box, items, current, choose) {
+  update(box, [items, current], () => items.map((item, i) => {
+    const row = el("div", {
+      className: "row",
+      tabIndex: item.id === current || (i === 0 && !items.some((x) => x.id === current)) ? 0 : -1,
+      data: { key: item.key },
+      attrs: { role: "option", "aria-selected": String(item.id === current) },
+      onclick: () => { row.focus({ preventScroll: true }); choose(item.id); },
+    }, ...label(item));
+    return row;
+  }));
+}
+
+/** Rows, or the message why there are none. */
+function section(box, value, empty, draw) {
+  if (value.items?.length) draw(value.items);
+  else update(box, value, () => [el("div", { className: "message", textContent: value.message ?? empty })]);
+}
+
+function tabStrip(kind, strip, names, key) {
+  update(strip, [names, tabs[kind], key], () => [
+    ...names.map(([id, name, count]) => el("button", {
+      data: { key: id },
+      attrs: { role: "tab", "aria-selected": String(tabs[kind] === id) },
+      onclick: () => { tabs[kind] = id; draw(); },
+    }, name, count ? el("span", { className: "count", textContent: count }) : null)),
+    el("span", { className: "spacer" }),
+    el("button", { className: "link", textContent: "Open on GitHub", data: { key: "open" }, onclick: () => post({ op: "open", key }) }),
+  ]);
+  for (const pane of strip.parentElement.querySelectorAll(":scope > [data-tab]")) pane.hidden = pane.dataset.tab !== tabs[kind];
+}
+
+const info = (box, rows) => update(box, rows, () => [
+  el("table", null, ...rows.map(([name, value]) => el("tr", null, el("td", { textContent: name }), el("td", { textContent: value })))),
+]);
+
+$("#run").append(
+  el("div", { className: "tabs", attrs: { role: "tablist" } }),
+  el("div", { className: "row-of-panes", data: { tab: "jobs" } },
+    el("div", { id: "jobs", className: "pane" }, el("div", { className: "scroll", attrs: { role: "listbox", "aria-label": "Jobs" } })),
+    el("div", { className: "bar", data: { for: "jobs" } }),
+    el("div", { id: "job", className: "pane" },
+      el("div", { className: "tabs", attrs: { role: "tablist" } }),
+      el("div", { id: "log", className: "scroll", data: { tab: "log" }, tabIndex: -1 }),
+      el("div", { className: "scroll", data: { tab: "info" } }))),
+  el("div", { className: "scroll", data: { tab: "info" } }));
+
+function draw() {
+  if (!state) return;
+  const { run, job, message } = state;
+  $("#message").hidden = !!state.runs.length;
+  $("#message").textContent = message ?? "";
+  for (const e of document.querySelectorAll("#runs, .bar[data-for=runs], #run")) e.hidden = !state.runs.length;
+  list($("#runs .scroll"), state.runs, run?.id, selectRun);
+
+  const pane = $("#run");
+  pane.classList.toggle("split", !!job);
+  $("#job").hidden = $(".bar[data-for=jobs]").hidden = !job;
+  const strip = $(":scope > .tabs", pane);
+  strip.hidden = !run;
+  const jobs = $("#jobs .scroll");
+  if (!run) {
+    tabs.run = "jobs";
+    for (const e of pane.querySelectorAll(":scope > [data-tab]")) e.hidden = e.dataset.tab !== "jobs";
+    section(jobs, { message: "Select a workflow run to see its jobs." });
+    return;
+  }
+  tabStrip("run", strip, [["jobs", "Jobs", run.jobs.items?.length], ["info", "Run"]], run.key);
+  section(jobs, run.jobs, "No jobs", (items) => list(jobs, items, job?.id, selectJob));
+  info($(":scope > [data-tab=info]", pane), run.info);
+  if (job) drawJob(job);
+}
+
+function drawJob(job) {
+  const pane = $("#job");
+  tabStrip("job", $(".tabs", pane), [["log", "Log"], ["info", "Job"]], job.key);
+  drawLog(job);
+  info($("[data-tab=info]", pane), job.info);
+}
+
+function drawLog(job) {
+  const box = $("#log");
+  const loaded = !job.log && log?.job === job.id ? log : null;
+  // A loaded log doesn't change: it is drawn once, so that what is open stays open.
+  update(box, loaded ? [job.id, "log"] : [job.id, job.log, job.steps], () => {
+    const steps = loaded ? loaded.steps : job.steps;
+    const rows = steps.map((step) => logStep(job, step));
+    const note = loaded ? null : el("div", { className: "message", textContent: job.log ?? "Loading the log…" });
+    return note ? [note, ...rows] : rows;
+  });
+  if (loaded && box.scrolledTo !== job.id) {
+    box.scrolledTo = job.id;
+    // The end of a failed step is where it says why.
+    const failed = $("details[open]", box);
+    if (failed) box.scrollTop = failed.offsetTop + failed.offsetHeight - box.offsetTop - box.clientHeight + 8;
+    else box.scrollTop = 0;
+  }
+}
+
+function logStep(job, step) {
+  const row = el("summary", { className: "row", data: { key: job.key.replace("job:", "step:") + ":" + step.number } }, ...label(step));
+  if (!step.text) return el("details", { className: "empty", onclick: (e) => e.preventDefault() }, row);
+  const details = el("details", null, row);
+  const fill = () => { if (details.open && details.children.length === 1) details.append(logText(step.text)); };
+  details.ontoggle = fill;
+  if (step.failed || log.steps.length === 1) { details.open = true; fill(); }
+  return details;
+}
+
+function logText(text) {
+  const pre = el("pre");
+  let from = 0;
+  for (const match of text.matchAll(/^(Error|Warning): .*$/gm)) {
+    pre.append(text.slice(from, match.index), el("span", { className: match[1].toLowerCase(), textContent: match[0] }));
+    from = match.index + match[0].length;
+  }
+  pre.append(text.slice(from));
+  return pre;
+}
+
+function selectRun(id) {
+  if (selected.run === id && state.run) return;
+  Object.assign(selected, { run: id, job: null });
+  tabs.run = "jobs";
+  post({ op: "run", id });
+}
+
+function selectJob(id) {
+  if (selected.job === id && state.job) return;
+  selected.job = id;
+  post({ op: "job", id });
+}
+
+openidea.onMessage((text) => {
+  const message = JSON.parse(text);
+  if (message.root !== root) return;
+  if (message.type === "log") log = message;
+  else {
+    state = message;
+    // The plugin forgets everything when it was idle for long: tell it again, once what was selected is listed.
+    if (!state.run && state.runs.some((r) => r.id === selected.run)) post({ op: "run", id: selected.run });
+    else if (state.run && !state.job && state.run.jobs.items?.some((j) => j.id === selected.job)) post({ op: "job", id: selected.job });
+  }
+  draw();
+});
+openidea.onThemeChange(() => {
+  for (const box of document.querySelectorAll(".scroll")) if (box.id !== "log") box.shown = null;
+  draw();
+});
+
+document.addEventListener("keydown", (e) => {
+  const row = e.target.closest?.("[role=option]");
+  const move = { ArrowUp: "previousElementSibling", ArrowDown: "nextElementSibling" }[e.key];
+  if (!row || !move) return;
+  e.preventDefault();
+  row[move]?.focus();
+  row[move]?.click();
+});
+
+const menu = $("#menu");
+document.addEventListener("contextmenu", (e) => {
+  const key = e.target.closest?.(".row")?.dataset.key;
+  if (!key) return;
+  e.preventDefault();
+  menu.hidden = false;
+  menu.style.left = Math.min(e.clientX, innerWidth - menu.offsetWidth) + "px";
+  menu.style.top = Math.min(e.clientY, innerHeight - menu.offsetHeight) + "px";
+  menu.firstElementChild.onclick = () => post({ op: "open", key });
+  menu.firstElementChild.focus();
+});
+for (const event of ["click", "blur"]) addEventListener(event, () => { menu.hidden = true; });
+addEventListener("keydown", (e) => { if (e.key === "Escape") menu.hidden = true; });
+
+for (const bar of document.querySelectorAll(".bar")) {
+  bar.onpointerdown = (e) => { bar.setPointerCapture(e.pointerId); e.preventDefault(); };
+  bar.onpointermove = (e) => {
+    if (!bar.hasPointerCapture(e.pointerId)) return;
+    const pane = document.getElementById(bar.dataset.for);
+    const box = pane.parentElement.getBoundingClientRect();
+    const across = getComputedStyle(pane.parentElement).flexDirection === "row";
+    const part = across ? (e.clientX - box.left) / box.width : (e.clientY - box.top) / box.height;
+    pane.style.flex = `0 0 ${Math.min(80, Math.max(15, part * 100))}%`;
+  };
+}
+post({ op: "ready" });
+</script>

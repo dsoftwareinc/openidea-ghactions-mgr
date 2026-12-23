@@ -5,8 +5,8 @@
 
 use crate::model::{Job, Millis, Step, parse_time};
 
-/// The IDE refuses a text pane over 1 MiB.
-pub const MAX_PANE_BYTES: usize = 1_000_000;
+/// How much of a log is shown. A message to the page may have 8 MiB, and quotes and line breaks take two bytes there.
+const MAX_SHOWN_BYTES: usize = 3_000_000;
 /// Minified files and progress output can make huge lines.
 const MAX_LINE_BYTES: usize = 10_000;
 /// `2026-12-19T21:20:07.1234567Z ` with the space after it.
@@ -68,42 +68,34 @@ impl JobLog {
         Self { steps: log }
     }
 
-    pub fn step(&self, number: u32) -> Option<&StepLog> {
-        self.steps.iter().find(|s| s.step.number == number)
-    }
-
     pub fn bytes(&self) -> usize {
         self.steps.iter().map(|s| s.text.len()).sum()
     }
 
-    /// Every step under a heading. The end is kept when it is too long for a pane: that's where a job fails.
-    pub fn full_text(&self) -> String {
-        let mut sections = Vec::new();
-        let mut size = 0;
-        for s in self.steps.iter().rev().filter(|s| !s.text.is_empty()) {
-            let section = format!(
-                "── {} ({}) ──\n{}\n",
-                s.step.name,
-                s.step.state().label(),
-                s.text
-            );
-            size += section.len();
-            sections.push(section);
-            if size > MAX_PANE_BYTES {
-                break;
-            }
-        }
-        sections.reverse();
-        tail(&sections.concat())
+    /// Each step and its text. The end is kept when it is too long to show: that's where a job fails.
+    pub fn shown(&self) -> Vec<(&Step, String)> {
+        let mut room = MAX_SHOWN_BYTES;
+        let mut steps: Vec<_> = self
+            .steps
+            .iter()
+            .rev()
+            .map(|s| {
+                let text = tail(&s.text, room);
+                room = room.saturating_sub(s.text.len());
+                (&s.step, text)
+            })
+            .collect();
+        steps.reverse();
+        steps
     }
 }
 
-/// The last lines of `text` that fit in a pane, saying so when some are left out.
-pub fn tail(text: &str) -> String {
-    if text.len() <= MAX_PANE_BYTES {
+/// The last lines of `text` that fit in `max` bytes, saying so when some are left out.
+fn tail(text: &str, max: usize) -> String {
+    if text.len() <= max {
         return text.to_owned();
     }
-    let mut from = text.len() - MAX_PANE_BYTES;
+    let mut from = text.len() - max;
     while !text.is_char_boundary(from) {
         from += 1;
     }
@@ -279,11 +271,6 @@ mod tests {
                 "Cleaning up orphan processes\n",
             ]
         );
-        assert_eq!(
-            log.step(9).unwrap().step.name,
-            "Complete job",
-            "steps are found by GitHub's number"
-        );
     }
 
     #[test]
@@ -303,32 +290,19 @@ mod tests {
     }
 
     #[test]
-    fn full_text_names_the_steps_that_logged() {
-        let text = JobLog::parse(LOG, &job()).full_text();
-        assert!(text.starts_with("── Set up job (passed) ──\n"), "{text}");
-        assert!(
-            text.contains("── Run go test ./... (failed) ──\n▾ Run go test"),
-            "{text}"
-        );
-        assert!(!text.contains("Run deploy"), "{text}");
-    }
-
-    #[test]
-    fn a_long_log_keeps_its_end_and_fits_the_pane() {
-        let mut raw = "é filler line\n".repeat(120_000);
-        raw.push_str("the end");
-        let log = JobLog::parse(
-            &raw,
-            &Job {
-                name: "j".into(),
-                ..Job::default()
-            },
-        );
-        for text in [log.full_text(), tail(&log.steps[0].text)] {
-            assert!(text.len() < 1 << 20, "{}", text.len());
+    fn a_long_log_keeps_its_end_and_fits_a_message() {
+        let mut log = JobLog::parse(LOG, &job());
+        log.steps[1].text = "é filler line\n".repeat(300_000) + "the end\n";
+        let shown = log.shown();
+        let numbers: Vec<_> = shown.iter().map(|(step, _)| step.number).collect();
+        assert_eq!(numbers, [1, 2, 3, 4, 9]);
+        assert!(shown[2].1.contains("--- FAIL: TestX"));
+        for (_, text) in &shown[..2] {
             assert!(text.starts_with("… the start of this log is left out"));
-            assert!(text.trim_end().ends_with("the end"));
         }
+        assert!(shown[1].1.ends_with("the end\n"));
+        let size: usize = shown.iter().map(|(_, text)| text.len()).sum();
+        assert!((2_900_000..3_001_000).contains(&size), "{size}");
     }
 
     #[test]

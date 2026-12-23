@@ -6,9 +6,9 @@ Watch your GitHub Actions workflow runs, browse their jobs and steps, and read t
 
 ## What it does
 
-- **Runs, jobs and steps as a tree** in the *GitHub Actions* tool window (<kbd>Ctrl+Alt+G</kbd>), with status, branch,
-  event, duration and age.
-- **Logs split by step**: select a job for its failed step, its full log and its details; select a step for its own log.
+- **Runs on the left, the selected run on the right** in the *GitHub Actions* tool window (<kbd>Ctrl+Alt+G</kbd>): its
+  jobs and details, with status, branch, event, duration and age.
+- **Logs split by step**: select a job for its log, with the failed step open.
 - **Refreshes on its own** every 30 seconds while the tool window is on screen. Finished runs are not asked for again.
 - **Open on GitHub** from the right-click menu of a run, job or step.
 - **GitHub Enterprise Server** works when `gh` is signed in to it.
@@ -31,7 +31,7 @@ What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 ## Limits
 
 - GitHub serves a job's log only once the job has finished. A running job shows its steps' progress.
-- The pane shows the last 1 MB of a longer log, and logs over 16 MB are not loaded: open those on GitHub.
+- The last 3 MB of a longer log are shown, and logs over 16 MB are not loaded: open those on GitHub.
 
 ## Development
 
