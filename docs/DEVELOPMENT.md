@@ -56,9 +56,9 @@ built on Linux installs on a Mac.
 openidea-plugin build && openidea-plugin pack .     # makes dsoftware.ghactions-manager-<version>.oiplugin
 ```
 
-Without `--key`, the package is unsigned. OpenIDEA installs that from a file, with a warning. It refuses a signed one with
-`unknown publisher "dsoftware"` until the registry lists the publisher, so don't test with the package of a release
-before that.
+Without `--key`, the package is unsigned. OpenIDEA installs that from a file, with a warning. It refuses a signed one
+with `unknown publisher "dsoftware"` until the registry lists the publisher, so don't test with the package of a
+release before that.
 
 1. Copy the `.oiplugin` file to the computer OpenIDEA runs on, if it isn't there.
 2. **Settings › Plugins › ⚙ › Install Plugin from Package File…**. (*Install Plugin from Disk…* only takes folders.)
