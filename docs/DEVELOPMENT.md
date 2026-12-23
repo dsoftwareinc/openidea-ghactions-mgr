@@ -26,6 +26,9 @@ Things about the platform that shape the code:
 
 ## Build and test
 
+Install Rust with [rustup](https://rustup.rs) first. If `cargo` isn't found afterwards, open a new terminal or run
+`source ~/.cargo/env`.
+
 ```sh
 rustup target add wasm32-wasip2
 cargo test
