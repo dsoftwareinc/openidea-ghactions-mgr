@@ -45,7 +45,6 @@ All are `viewItem.context` commands, confirmed with `host::confirm` when they ca
 | Dispatch a workflow with inputs, on a branch or tag | A `dialogs` page with a control per input type; `POST workflows/{id}/dispatches`; last values in `storage`. Needs a YAML parser for the inputs |
 | Approve or reject deployments | `runs/{id}/pending_deployments`; `pick_many`, then a comment with `input` |
 | Artifacts: download into a folder (0.2.0 lists them, and downloads with the browser) | `pick_directory`, then `gh run download` in a task with cancel |
-| Annotations, with jump to the line | `check-runs/{job}/annotations` as items under the job; `host::open_location` on activation |
 
 ## Phase 4: stay informed (0.4)
 

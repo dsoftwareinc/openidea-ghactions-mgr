@@ -78,6 +78,16 @@ pub struct Artifact {
     pub expires_at: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Annotation {
+    /// `failure`, `warning` or `notice`.
+    pub annotation_level: Option<String>,
+    pub title: Option<String>,
+    pub message: Option<String>,
+    pub path: Option<String>,
+    pub start_line: Option<u32>,
+}
+
 /// Where a run, job or step stands, from GitHub's `status` and `conclusion`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -195,6 +205,30 @@ impl Artifact {
             },
             None => size,
         }
+    }
+}
+
+impl Annotation {
+    /// Failures first, then warnings, then the rest.
+    pub fn rank(&self) -> u8 {
+        match self.annotation_level.as_deref() {
+            Some("failure") => 0,
+            Some("warning") => 1,
+            _ => 2,
+        }
+    }
+
+    pub fn icon(&self) -> &'static str {
+        ["error", "warning", "info"][usize::from(self.rank())]
+    }
+
+    /// The file and 0-based line it is about. GitHub says `.github` for one about the workflow as a whole.
+    pub fn location(&self) -> Option<(&str, u32)> {
+        let path = self.path.as_deref().filter(|p| *p != ".github")?;
+        let inside = !path.is_empty()
+            && !path.contains(['\\', ':'])
+            && path.split('/').all(|part| !matches!(part, "" | "." | ".."));
+        inside.then(|| (path, self.start_line.unwrap_or(1).saturating_sub(1)))
     }
 }
 
@@ -375,6 +409,31 @@ mod tests {
         a.size_in_bytes = 512;
         assert_eq!(a.detail(now), "512 B · expired");
         assert_eq!(human_size(3_000_000_000), "3.0 GB");
+    }
+
+    #[test]
+    fn annotations_only_lead_to_files_of_the_project() {
+        let at = |path: &str| {
+            Annotation {
+                path: Some(path.into()),
+                start_line: Some(42),
+                ..Annotation::default()
+            }
+            .location()
+            .map(|(path, line)| (path.to_owned(), line))
+        };
+        assert_eq!(at("src/app.py"), Some(("src/app.py".into(), 41)));
+        for bad in [
+            "",
+            ".github",
+            "/etc/passwd",
+            "../x",
+            "a/../../x",
+            "C:\\x",
+            "a//b",
+        ] {
+            assert_eq!(at(bad), None, "{bad}");
+        }
     }
 
     #[test]

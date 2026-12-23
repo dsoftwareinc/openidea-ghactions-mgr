@@ -14,6 +14,7 @@ const TIMEOUT_MS: Millis = 120_000;
 const RUN_FIELDS: &str = ".workflow_runs[] | {id, name, display_title, status, conclusion, event, head_branch, \
      head_sha, run_number, run_attempt, run_started_at, updated_at, html_url, actor: .actor.login}";
 const ARTIFACT_FIELDS: &str = ".artifacts[] | {id, name, size_in_bytes, expired, expires_at}";
+const ANNOTATION_FIELDS: &str = ".[] | {annotation_level, title, message, path, start_line}";
 const JOB_FIELDS: &str = ".jobs[] | {id, name, status, conclusion, started_at, completed_at, html_url, runner_name, \
      labels, steps: [(.steps // [])[] | {number, name, status, conclusion, started_at, completed_at}]}";
 
@@ -34,6 +35,9 @@ pub enum Request {
         run: u64,
         updated_at: String,
     },
+    Annotations {
+        job: u64,
+    },
     Log {
         job: u64,
     },
@@ -46,7 +50,8 @@ impl Request {
             (Self::Repo, Self::Repo) | (Self::Runs { .. }, Self::Runs { .. }) => true,
             (Self::Jobs { run: a, .. }, Self::Jobs { run: b, .. }) => a == b,
             (Self::Artifacts { run: a, .. }, Self::Artifacts { run: b, .. }) => a == b,
-            (Self::Log { job: a }, Self::Log { job: b }) => a == b,
+            (Self::Annotations { job: a }, Self::Annotations { job: b })
+            | (Self::Log { job: a }, Self::Log { job: b }) => a == b,
             _ => false,
         }
     }
@@ -78,6 +83,11 @@ impl Request {
             Self::Artifacts { run, .. } => all(
                 format!("actions/runs/{run}/artifacts?per_page=100"),
                 ARTIFACT_FIELDS,
+            ),
+            // GitHub gives a job's check run the job's id.
+            Self::Annotations { job } => all(
+                format!("check-runs/{job}/annotations?per_page=100"),
+                ANNOTATION_FIELDS,
             ),
             Self::Log { job } => api(format!("actions/jobs/{job}/logs")),
         }
@@ -226,6 +236,11 @@ mod tests {
         .args(Some(&repo));
         assert_eq!(jobs[3], "repos/o/r/actions/runs/3/jobs?per_page=100");
         assert_eq!(jobs.last().unwrap(), "--paginate");
+        let annotations = Request::Annotations { job: 5 }.args(Some(&repo));
+        assert_eq!(
+            annotations[3],
+            "repos/o/r/check-runs/5/annotations?per_page=100"
+        );
     }
 
     struct Chunks(Vec<Chunk>);

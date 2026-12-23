@@ -108,6 +108,7 @@ impl Ide {
         gh.set("runs/1/jobs", Ok(job("completed", "failure")));
         gh.set("/artifacts", Ok(ARTIFACTS.into()));
         gh.set("jobs/7/logs", Ok(LOG.into()));
+        gh.set("check-runs/7/annotations", Ok(ANNOTATIONS.into()));
         let mock = MockHost::install().with_capabilities(&["project.read", "process:gh"]);
         let plugin = GhActions {
             spawner: Box::new(gh.clone()),
@@ -206,6 +207,10 @@ impl Ide {
 const ARTIFACTS: &str = r#"{"id":55,"name":"app-linux","size_in_bytes":2500000,"expired":false,"expires_at":null}
 {"id":56,"name":"old","size_in_bytes":10,"expired":true,"expires_at":"2026-12-01T00:00:00Z"}
 "#;
+const ANNOTATIONS: &str = r#"{"annotation_level":"warning","title":null,"message":"Node 20 is deprecated","path":".github","start_line":1}
+{"annotation_level":"failure","title":"F821","message":"Undefined name 'foo'","path":"src/app.py","start_line":42}
+"#;
+
 #[test]
 fn lists_runs() {
     let mut ide = Ide::new();
@@ -268,7 +273,7 @@ fn a_run_shows_its_jobs_and_artifacts() {
 }
 
 #[test]
-fn a_job_shows_its_log() {
+fn a_job_shows_its_log_and_annotations() {
     let mut ide = Ide::loaded();
     ide.select(1, None);
     ide.send(json!({"op": "job", "id": 7}));
@@ -276,6 +281,14 @@ fn a_job_shows_its_log() {
     ide.settle();
     let job = ide.state()["job"].take();
     assert_eq!(job["log"], Value::Null);
+    assert_eq!(
+        job["annotations"]["items"],
+        json!([
+            {"index": 0, "icon": "error", "title": "F821", "text": "Undefined name 'foo'", "location": "src/app.py:42"},
+            {"index": 1, "icon": "warning", "title": null, "text": "Node 20 is deprecated", "location": null},
+        ]),
+        "failures come first"
+    );
     let info = job["info"].as_array().unwrap();
     assert!(info.contains(&json!(["Labels", "ubuntu-latest"])));
     assert!(!info.iter().any(|row| row[0] == "Runner"), "{info:?}");
@@ -291,6 +304,14 @@ fn a_job_shows_its_log() {
     assert_eq!(ide.logs_sent(), 2, "a page that was loaded again needs it");
     let calls = ide.gh.calls();
     assert_eq!(calls.iter().filter(|c| c.contains("/logs")).count(), 1);
+
+    ide.send(json!({"op": "annotation", "index": 0}));
+    ide.send(json!({"op": "annotation", "index": 1}));
+    ide.send(json!({"op": "annotation", "index": 9}));
+    assert_eq!(
+        ide.mock.opened_locations(),
+        [("src/app.py".to_owned(), 41, 0)]
+    );
 }
 
 #[test]
@@ -303,7 +324,11 @@ fn an_unfinished_job_has_no_log_until_it_ends() {
     assert!(text.contains("when the job finishes"), "{text}");
     assert_eq!(job_shown["steps"][1]["title"], "Run make");
     let calls = ide.gh.calls();
-    assert!(!calls.iter().any(|c| c.contains("/logs")));
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("/logs") || c.contains("annotations"))
+    );
 
     ide.gh.set("runs/2/jobs", Ok(job("completed", "success")));
     ide.gh.set(
@@ -313,6 +338,7 @@ fn an_unfinished_job_has_no_log_until_it_ends() {
     ide.fire("refresh:0");
     ide.settle();
     assert_eq!(ide.log().unwrap()["job"], 7, "it comes by itself");
+    assert!(ide.state()["job"]["annotations"]["items"].is_array());
 }
 
 #[test]
@@ -387,20 +413,27 @@ fn what_failed_to_load_is_explained_and_tried_again_by_hand() {
     let mut ide = Ide::loaded();
     let missing = || Err("gh: Not Found (HTTP 404)".to_owned());
     ide.gh.set("jobs/7/logs", missing());
+    ide.gh.set("check-runs/7/annotations", missing());
     ide.gh.set("/artifacts", missing());
     ide.select(1, Some(7));
     let state = ide.state();
     let text = state["job"]["log"].as_str().unwrap();
     assert!(text.contains("expired"), "{text}");
     assert_eq!(
+        state["job"]["annotations"]["message"],
+        "gh: Not Found (HTTP 404)"
+    );
+    assert_eq!(
         state["run"]["artifacts"]["message"],
         "gh: Not Found (HTTP 404)"
     );
     ide.gh.set("jobs/7/logs", Ok(LOG.into()));
+    ide.gh.set("check-runs/7/annotations", Ok(String::new()));
     ide.gh.set("/artifacts", Ok(String::new()));
     ide.refresh();
     let state = ide.state();
     assert_eq!(state["job"]["log"], Value::Null);
+    assert_eq!(state["job"]["annotations"]["items"], json!([]));
     assert_eq!(state["run"]["artifacts"]["items"], json!([]));
     assert!(ide.log().is_some());
 }
@@ -514,6 +547,7 @@ fn live() {
     let job = &run["jobs"]["items"][0];
     ide.send(json!({"op": "job", "id": job["id"]}));
     ide.settle();
+    assert!(ide.state()["job"]["annotations"]["items"].is_array());
     let log = ide.log().expect("a log");
     println!("{} runs; {done:#}\n{run:#}", runs.len());
     for step in log["steps"].as_array().unwrap() {

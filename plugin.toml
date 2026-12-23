@@ -17,7 +17,7 @@ required = ["process:gh", "project.read"]
 
 [capabilities.reasons]
 "process:gh" = "Reads workflow runs, jobs and logs from GitHub with your existing gh sign-in."
-"project.read" = "Finds the project's folder, so gh can tell which repository it belongs to."
+"project.read" = "Finds the project's folder, so gh can tell which repository it belongs to, and opens the files that annotations are about."
 
 [contributes.settings]
 schema = "settings.schema.json"

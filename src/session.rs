@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::gh::{Request, Running};
 use crate::joblog::JobLog;
-use crate::model::{Artifact, Job, Millis, Repo, Run, State, Step, ago};
+use crate::model::{Annotation, Artifact, Job, Millis, Repo, Run, State, Step, ago};
 
 /// Logs kept in memory, oldest dropped first.
 const MAX_LOG_BYTES: usize = 32 << 20;
@@ -79,6 +79,8 @@ pub struct Session {
     error: Option<String>,
     jobs: BTreeMap<u64, OfRun<Job>>,
     artifacts: BTreeMap<u64, OfRun<Artifact>>,
+    /// By job.
+    annotations: BTreeMap<u64, Result<Vec<Annotation>, String>>,
     logs: VecDeque<(u64, Result<JobLog, String>)>,
     /// The run and job selected in the page.
     run: Option<u64>,
@@ -105,6 +107,7 @@ impl Session {
             error: None,
             jobs: BTreeMap::new(),
             artifacts: BTreeMap::new(),
+            annotations: BTreeMap::new(),
             logs: VecDeque::new(),
             run: None,
             job: None,
@@ -144,6 +147,7 @@ impl Session {
         if by_hand {
             self.jobs.retain(|_, j| j.items.is_ok());
             self.artifacts.retain(|_, a| a.items.is_ok());
+            self.annotations.retain(|_, a| a.is_ok());
             self.logs.retain(|(_, log)| log.is_ok());
         }
         self.request(match self.repo {
@@ -190,6 +194,14 @@ impl Session {
                 store(&mut self.artifacts, run, updated_at, artifacts);
                 false
             }
+            Request::Annotations { job } => {
+                let annotations = answer.and_then(|a| lines(&a)).map(|mut all| {
+                    all.sort_by_key(Annotation::rank);
+                    all
+                });
+                self.annotations.insert(job, annotations);
+                false
+            }
             Request::Log { job } => {
                 if let Some(of) = self.find_job(job) {
                     let log = answer.map(|raw| JobLog::parse(&raw, of));
@@ -208,6 +220,8 @@ impl Session {
         self.artifacts.retain(|id, _| listed(id));
         self.run = self.run.filter(listed);
         self.runs = Some(runs);
+        let known: Vec<u64> = self.known_jobs().map(|j| j.id).collect();
+        self.annotations.retain(|job, _| known.contains(job));
         self.need_of_run();
     }
 
@@ -261,7 +275,7 @@ impl Session {
         self.need_details();
     }
 
-    /// Asks for the log of the selected job, once it has finished.
+    /// Asks for the log and annotations of the selected job, once it has finished.
     fn need_details(&mut self) {
         let (Some(run), Some(id)) = (self.run, self.job) else {
             return;
@@ -278,6 +292,9 @@ impl Session {
         }
         if self.log(id).is_none() {
             self.request(Request::Log { job: id });
+        }
+        if !self.annotations.contains_key(&id) {
+            self.request(Request::Annotations { job: id });
         }
     }
 
@@ -305,6 +322,12 @@ impl Session {
     pub fn selected(&self) -> Option<Key> {
         let run = self.run?;
         Some(self.job.map_or(Key::Run(run), |job| Key::Job(run, job)))
+    }
+
+    /// The file and 0-based line an annotation of the selected job is about.
+    pub fn annotation(&self, index: usize) -> Option<(&str, u32)> {
+        let annotations = self.annotations.get(&self.job?)?.as_ref().ok()?;
+        annotations.get(index)?.location()
     }
 
     fn log(&self, job: u64) -> Option<&Result<JobLog, String>> {
@@ -378,6 +401,11 @@ impl Session {
                 "title": job.name,
                 "steps": job.steps.iter().map(|s| step_row(s, now)).collect::<Vec<_>>(),
                 "log": self.log_message(job),
+                "annotations": if job.completed() {
+                    section(self.annotations.get(&job.id), annotation_row)
+                } else {
+                    json!({"message": "GitHub lists the annotations when the job finishes."})
+                },
                 "info": job_info(job, now),
             })),
         })
@@ -474,6 +502,16 @@ fn step_row(step: &Step, now: Millis) -> Value {
         "icon": step.state().icon(),
         "failed": step.state() == State::Failure,
         "detail": dotted([shown_state(step.state()), step.duration(now)]),
+    })
+}
+
+fn annotation_row(index: usize, a: &Annotation) -> Value {
+    json!({
+        "index": index,
+        "icon": a.icon(),
+        "title": a.title.as_deref().filter(|t| !t.trim().is_empty()),
+        "text": a.message.as_deref().unwrap_or_default().trim(),
+        "location": a.location().map(|(path, line)| format!("{path}:{}", line + 1)),
     })
 }
 

@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use openidea_plugin::host::{self, Project};
 use openidea_plugin::views::{Body, Button, View, ViewEvent, Viewport, Views};
-use openidea_plugin::{Error, Event, Invocation, Plugin, register_plugin};
+use openidea_plugin::{Error, Event, Invocation, NotificationLevel, Plugin, register_plugin};
 
 use gh::{HostSpawner, Running, Spawner, host_error};
 use model::Millis;
@@ -163,6 +163,19 @@ impl GhActions {
             page::Message::Open { key } => {
                 let key = Key::parse(&key).ok_or(Error::Invalid(key))?;
                 return self.open_on_github(ctx, Some(key));
+            }
+            page::Message::Annotation { index } => {
+                let Some((path, line)) = session.annotation(index) else {
+                    return Ok(());
+                };
+                if host::open_location(path, line, 0).is_err() {
+                    host::notify(
+                        NotificationLevel::Warning,
+                        "GitHub Actions",
+                        &format!("Could not open {path}: it may not be in this checkout."),
+                    );
+                }
+                return Ok(());
             }
         }
         self.pump(index, &project);

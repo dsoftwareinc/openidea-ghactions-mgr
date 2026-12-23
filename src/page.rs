@@ -14,14 +14,17 @@ macro_rules! icons {
     };
 }
 
-const ICONS: [(&str, &str); 9] = icons![
+const ICONS: [(&str, &str); 12] = icons![
     "artifact",
     "cancelled",
     "checkmark",
+    "error",
     "in-progress",
+    "info",
     "review",
     "review_dark",
     "skipped",
+    "warning",
     "watch",
     "x",
 ];
@@ -41,6 +44,10 @@ pub enum Message {
     /// Open something on GitHub.
     Open {
         key: String,
+    },
+    /// Open the file that an annotation of the selected job is about.
+    Annotation {
+        index: usize,
     },
 }
 
