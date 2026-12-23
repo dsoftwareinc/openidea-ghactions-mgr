@@ -7,6 +7,8 @@ authors = ["Daniel Moran"]
 license = "BSD-3-Clause"
 categories = ["vcs", "tools"]
 change-notes-file = "CHANGELOG.md"
+icon = "icons/plugin.svg"
+icon-dark = "icons/plugin_dark.svg"
 wasm = "dist/plugin.wasm"
 activation = ["on-view:runs"]
 
@@ -23,7 +25,7 @@ schema = "settings.schema.json"
 [[contributes.views]]
 id = "runs"
 title = "GitHub Actions"
-icon = "toolwindow-github-actions"
+icon = "icons/toolwindow.svg"
 location = "bottom"
 detail = true
 
