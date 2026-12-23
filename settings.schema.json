@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "refreshSeconds": {
+      "type": "integer",
+      "title": "Refresh interval in seconds (0: only by hand, otherwise at least 10)",
+      "default": 30
+    },
+    "runsShown": {
+      "type": "integer",
+      "title": "Workflow runs to list (1 to 100)",
+      "default": 30
+    }
+  }
+}

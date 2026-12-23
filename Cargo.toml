@@ -1,0 +1,22 @@
+[package]
+name = "openidea-ghactions-mgr"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Keep the tag in step with `engines.openidea` in plugin.toml: 0.1.62 ships plugin API 1.25.
+openidea-plugin = { git = "https://github.com/l0ng-ai/openidea", tag = "v0.1.62" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,42 @@
+# GitHub Actions Manager for OpenIDEA
+
+Watch your GitHub Actions workflow runs, browse their jobs and steps, and read their logs without leaving
+[OpenIDEA](https://openidea.sh). The sibling of
+[GitHub Actions Manager for JetBrains IDEs](https://github.com/dsoftwareinc/ghactions-manager).
+
+## What it does
+
+- **Runs, jobs and steps as a tree** in the *GitHub Actions* tool window (<kbd>Ctrl+Alt+G</kbd>), with status, branch,
+  event, duration and age.
+- **Logs split by step**: select a job for its failed step, its full log and its details; select a step for its own log.
+- **Refreshes on its own** every 30 seconds while the tool window is on screen. Finished runs are not asked for again.
+- **Open on GitHub** from the right-click menu of a run, job or step.
+- **GitHub Enterprise Server** works when `gh` is signed in to it.
+
+What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Requirements
+
+- OpenIDEA 0.1.62 or later (plugin API 1.25).
+- The [GitHub CLI](https://cli.github.com) (`gh`), signed in with `gh auth login`. In a remote project it is the `gh` of
+  the remote machine.
+
+## Permissions
+
+| Capability     | Why                                                                                              |
+|----------------|--------------------------------------------------------------------------------------------------|
+| `process:gh`   | Reads runs, jobs and logs with your `gh` sign-in. It only runs `gh repo view` and read-only `gh api` requests. The plugin never sees your token. |
+| `project.read` | Finds the project's folder, so that `gh` can tell which repository it belongs to.                 |
+
+## Limits
+
+- GitHub serves a job's log only once the job has finished. A running job shows its steps' progress.
+- The pane shows the last 1 MB of a longer log, and logs over 16 MB are not loaded: open those on GitHub.
+
+## Development
+
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) to build, try and publish the plugin.
+
+## License
+
+[BSD 3-Clause](LICENSE)

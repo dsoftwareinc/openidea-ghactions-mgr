@@ -1,0 +1,52 @@
+id = "dsoftware.ghactions-manager"
+name = "GitHub Actions Manager"
+version = "0.1.0"
+engines.openidea = "^1.25"
+description = "Watch GitHub Actions workflow runs, browse their jobs and steps, and read step-by-step logs, through the GitHub CLI (gh)."
+authors = ["Daniel Moran"]
+license = "BSD-3-Clause"
+categories = ["vcs", "tools"]
+wasm = "dist/plugin.wasm"
+activation = ["on-view:runs"]
+
+[capabilities]
+required = ["process:gh", "project.read"]
+
+[capabilities.reasons]
+"process:gh" = "Reads workflow runs, jobs and logs from GitHub with your existing gh sign-in."
+"project.read" = "Finds the project's folder, so gh can tell which repository it belongs to."
+
+[contributes.settings]
+schema = "settings.schema.json"
+
+[[contributes.views]]
+id = "runs"
+title = "GitHub Actions"
+icon = "toolwindow-github-actions"
+location = "bottom"
+detail = true
+
+[[contributes.commands]]
+id = "show"
+title = "Show GitHub Actions"
+category = "GitHub Actions"
+
+[[contributes.commands]]
+id = "refresh"
+title = "Refresh Workflow Runs"
+category = "GitHub Actions"
+
+[[contributes.commands]]
+id = "open-on-github"
+title = "Open on GitHub"
+category = "GitHub Actions"
+
+[[contributes.keymaps]]
+command = "show"
+key = "Ctrl+Alt+G"
+mac = "Ctrl+Alt+G"
+
+[[contributes.menus]]
+menu = "viewItem.context"
+view = "runs"
+command = "open-on-github"
