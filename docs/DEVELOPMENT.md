@@ -47,10 +47,29 @@ openidea-plugin build     # makes dist/plugin.wasm and checks the package
 
 ## Try it in the IDE
 
-- On the computer OpenIDEA runs on: `openidea-plugin link`, then allow the permissions in **Settings › Plugins**. After
-  a rebuild, run **Reload Plugins**.
-- With a remote project, plugins are installed on the desktop, which sends them to the server. Copy the package there
-  (`openidea-plugin pack .` makes a `.oiplugin`), then **Settings › Plugins › ⚙ › Install Plugin from Package File…**.
+### With an unsigned package
+
+This works everywhere, also when the code is on another machine than OpenIDEA. The package isn't tied to a system: one
+built on Linux installs on a Mac.
+
+```sh
+openidea-plugin build && openidea-plugin pack .     # makes dsoftware.ghactions-manager-<version>.oiplugin
+```
+
+Without `--key`, the package is unsigned. OpenIDEA installs that from a file, with a warning. It refuses a signed one with
+`unknown publisher "dsoftware"` until the registry lists the publisher, so don't test with the package of a release
+before that.
+
+1. Copy the `.oiplugin` file to the computer OpenIDEA runs on, if it isn't there.
+2. **Settings › Plugins › ⚙ › Install Plugin from Package File…**. (*Install Plugin from Disk…* only takes folders.)
+3. Accept the warning, and allow the permissions.
+
+With a remote project, plugins are installed on the desktop, which sends them to the server.
+
+### With a linked folder
+
+Faster when the code is on the computer OpenIDEA runs on: `openidea-plugin link`, then allow the permissions in
+**Settings › Plugins**. After each `openidea-plugin build`, run **Reload Plugins**.
 
 ## Publish
 
