@@ -6,6 +6,7 @@ description = "Watch GitHub Actions workflow runs, browse their jobs and steps, 
 authors = ["Daniel Moran"]
 license = "BSD-3-Clause"
 categories = ["vcs", "tools"]
+change-notes-file = "CHANGELOG.md"
 wasm = "dist/plugin.wasm"
 activation = ["on-view:runs"]
 
