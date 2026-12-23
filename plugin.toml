@@ -1,6 +1,6 @@
 id = "dsoftware.ghactions-manager"
 name = "GitHub Actions Manager"
-version = "0.1.0"
+version = "0.2.0"
 engines.openidea = "^1.25"
 description = "Watch GitHub Actions workflow runs, browse their jobs and steps, and read step-by-step logs, through the GitHub CLI (gh)."
 authors = ["Daniel Moran"]
