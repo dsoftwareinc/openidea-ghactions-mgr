@@ -1,22 +1,27 @@
 //! GitHub Actions Manager for OpenIDEA: a tool window with a repository's workflow runs, their jobs and logs.
 //!
-//! `session` holds what is known about a project's repository, `page` is the HTML that shows it, `gh` runs the GitHub
+//! `repos` finds a project's repositories, `session` holds what is known about one, `page` is the HTML that shows it, `gh` runs the GitHub
 //! CLI in the background, and this file connects them to the IDE's calls: views, commands and timers.
 
 mod gh;
 mod joblog;
 mod model;
 mod page;
+mod repos;
 mod session;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use openidea_plugin::host::{self, Project};
 use openidea_plugin::views::{Body, Button, View, ViewEvent, Viewport, Views};
-use openidea_plugin::{Error, Event, Invocation, NotificationLevel, Plugin, register_plugin};
+use openidea_plugin::{
+    Error, Event, EventKind, Invocation, NotificationLevel, Plugin, RepositoryInfo, register_plugin,
+};
 
 use gh::{HostSpawner, Running, Spawner, host_error};
-use model::Millis;
+use model::{Millis, Repo};
+use repos::Found;
+use serde_json::{Value, json};
 use session::{Key, Session};
 
 const VIEW: &str = "runs";
@@ -28,35 +33,143 @@ const MAX_PROCESSES: usize = 6;
 
 pub struct GhActions {
     spawner: Box<dyn Spawner>,
-    /// One per project. A session's timers are named after its place here, so none is ever removed.
+    projects: Vec<Repositories>,
+    /// One per repository of a project. A session's timers are named after its place here, so none is ever removed.
     sessions: Vec<Session>,
+}
+
+/// The repositories of a project.
+struct Repositories {
+    /// The project's folder.
+    root: String,
+    /// Their places in `GhActions::sessions`.
+    sessions: Vec<usize>,
+    /// The address of the one the user chose, or else of the first one shown, so that a new one doesn't replace it.
+    chosen: Option<String>,
 }
 
 impl Default for GhActions {
     fn default() -> Self {
         Self {
             spawner: Box::new(HostSpawner),
+            projects: Vec::new(),
             sessions: Vec::new(),
         }
     }
 }
 
 impl GhActions {
-    /// The session of the window's project, started when it is new.
+    /// The session of the repository that the window shows, started when the project is new.
     fn session(&mut self, ctx: &Invocation) -> Result<(usize, Project), Error> {
         let project = ctx
             .project()
             .ok_or_else(|| Error::Invalid("Open a project first.".into()))?;
         let root = project.root()?;
-        let index = self
-            .sessions
-            .iter()
-            .position(|s| s.root == root)
-            .unwrap_or_else(|| {
-                self.sessions.push(Session::new(root, runs_shown()));
-                self.sessions.len() - 1
+        let at = self.projects.iter().position(|p| p.root == root);
+        let at = at.unwrap_or_else(|| {
+            // Without the permission, a new clone shows up after a refresh.
+            let _ = host::subscribe(EventKind::VcsChanged);
+            let chosen = host::storage::get(&chosen_key(&root)).ok().flatten();
+            self.projects.push(Repositories {
+                root,
+                sessions: Vec::new(),
+                chosen,
             });
-        Ok((index, project))
+            self.discover(self.projects.len() - 1, &project);
+            self.projects.len() - 1
+        });
+        Ok((self.shown(at), project))
+    }
+
+    /// Finds the project's repositories.
+    fn discover(&mut self, at: usize, project: &Project) {
+        let root = self.projects[at].root.clone();
+        let mut found = repos::find(&git_repositories(project, &root));
+        if found.is_empty() {
+            // `gh` says what is missing, or finds what the IDE may not tell.
+            found.push(Found {
+                dir: root.clone(),
+                repo: None,
+            });
+        }
+        let mut sessions = Vec::new();
+        for found in found {
+            let index = self
+                .sessions
+                .iter()
+                .position(|s| s.is_of(&root, &found))
+                .unwrap_or_else(|| {
+                    self.sessions
+                        .push(Session::new(root.clone(), found, runs_shown()));
+                    self.sessions.len() - 1
+                });
+            sessions.push(index);
+        }
+        self.projects[at].sessions = sessions.clone();
+        for index in sessions {
+            self.sessions[index].identify();
+            self.pump(index, project);
+        }
+    }
+
+    /// The sessions with a tab: those known to be on GitHub, once each.
+    fn tabs(&self, at: usize) -> Vec<(usize, &Repo)> {
+        let mut tabs: Vec<(usize, &Repo)> = Vec::new();
+        for &index in &self.projects[at].sessions {
+            if let Some(repo) = self.sessions[index].repo()
+                && !tabs.iter().any(|(_, r)| r.same(repo))
+            {
+                tabs.push((index, repo));
+            }
+        }
+        tabs
+    }
+
+    /// The session on screen: the chosen one, or else the first on GitHub.
+    fn shown(&self, at: usize) -> usize {
+        let Repositories {
+            sessions, chosen, ..
+        } = &self.projects[at];
+        let tabs = self.tabs(at);
+        let chosen = tabs.iter().find(|(_, r)| Some(&r.url) == chosen.as_ref());
+        chosen
+            .or(tabs.first())
+            .map_or(sessions[0], |(index, _)| *index)
+    }
+
+    /// Whether a session is the one on screen in its project.
+    fn is_shown(&self, index: usize) -> bool {
+        let at = self
+            .projects
+            .iter()
+            .position(|p| p.sessions.contains(&index));
+        at.is_some_and(|at| self.shown(at) == index)
+    }
+
+    fn choose(&mut self, ctx: &Invocation, id: String) -> Result<(), Error> {
+        let (before, _) = self.session(ctx)?;
+        let root = &self.sessions[before].root;
+        if let Some(project) = self.projects.iter_mut().find(|p| p.root == *root) {
+            // Without the permission it is forgotten when the plugin stops.
+            let _ = host::storage::set(&chosen_key(root), &id);
+            project.chosen = Some(id);
+        }
+        let (now, _) = self.session(ctx)?;
+        if now != before {
+            self.sessions[before].asleep = true;
+            self.sessions[now].forget_page();
+        }
+        host::refresh_view(VIEW);
+        Ok(())
+    }
+
+    /// Refreshes a repository that is on screen.
+    fn load(&mut self, index: usize, project: &Project, by_hand: bool) {
+        let session = &mut self.sessions[index];
+        session.asleep = false;
+        session.runs_shown = runs_shown();
+        session.refresh(by_hand);
+        self.pump(index, project);
     }
 
     /// Starts the requests that are waiting, and a timer to read the answers.
@@ -67,14 +180,17 @@ impl GhActions {
             && let Some(request) = self.sessions[index].queue.pop_front()
         {
             let session = &mut self.sessions[index];
-            match self.spawner.spawn(&request.args(session.repo()), project) {
+            match self
+                .spawner
+                .spawn(&request.args(session.repo()), session.clone_dir(), project)
+            {
                 Ok(proc) => {
                     session.running.push(Running::new(request, proc, now()));
                     running += 1;
                 }
                 Err(e) => {
                     failed = true;
-                    if session.answer(request, Err(host_error(&e))) {
+                    if session.answer(request, Err(host_error(&e))) && self.is_shown(index) {
                         schedule_refresh(index);
                     }
                 }
@@ -101,15 +217,23 @@ impl GhActions {
         let session = &mut self.sessions[index];
         session.poll_due = None;
         let mut answered = false;
+        let mut refreshed = false;
         for mut running in std::mem::take(&mut session.running) {
             match running.poll(now()) {
                 None => session.running.push(running),
                 Some(answer) => {
                     answered = true;
-                    if session.answer(running.request, answer) {
-                        schedule_refresh(index);
-                    }
+                    refreshed |= session.answer(running.request, answer);
                 }
+            }
+        }
+        if self.is_shown(index) {
+            if refreshed {
+                schedule_refresh(index);
+            }
+            // It was drawn before `gh` said which repository it is.
+            if self.sessions[index].drawn && self.sessions[index].asleep {
+                self.load(index, project, false);
             }
         }
         self.pump(index, project);
@@ -121,23 +245,44 @@ impl GhActions {
     /// Refreshes on a timer while the view is on screen. The IDE doesn't tell when it gets hidden, but it stops
     /// drawing it, so nothing drawn since the last refresh means nobody is looking.
     fn auto_refresh(&mut self, index: usize, project: &Project) {
-        let session = &mut self.sessions[index];
-        if std::mem::take(&mut session.drawn) {
-            session.runs_shown = runs_shown();
-            session.refresh(false);
-            self.pump(index, project);
+        if !self.is_shown(index) {
+            return;
+        }
+        if std::mem::take(&mut self.sessions[index].drawn) {
+            self.load(index, project, false);
         } else {
-            session.asleep = true;
+            self.sessions[index].asleep = true;
         }
     }
 
     fn refresh(&mut self, ctx: &Invocation) -> Result<(), Error> {
+        let (before, project) = self.session(ctx)?;
+        let root = &self.sessions[before].root;
+        if let Some(at) = self.projects.iter().position(|p| p.root == *root) {
+            for index in self.projects[at].sessions.clone() {
+                self.sessions[index].forget_failure();
+            }
+            self.discover(at, &project);
+        }
         let (index, project) = self.session(ctx)?;
-        self.sessions[index].runs_shown = runs_shown();
-        self.sessions[index].refresh(true);
-        self.pump(index, &project);
+        self.load(index, &project, true);
         host::refresh_view(VIEW);
         Ok(())
+    }
+
+    /// A commit, a checkout, a new clone or remote.
+    fn vcs_changed(&mut self, ctx: &Invocation) {
+        let Some(project) = ctx.project() else { return };
+        let root = project.root().ok();
+        let Some(at) = self
+            .projects
+            .iter()
+            .position(|p| Some(&p.root) == root.as_ref())
+        else {
+            return;
+        };
+        self.discover(at, &project);
+        host::refresh_view(VIEW);
     }
 
     fn open_on_github(&mut self, ctx: &Invocation, key: Option<Key>) -> Result<(), Error> {
@@ -155,6 +300,7 @@ impl GhActions {
         let session = &mut self.sessions[index];
         match message {
             page::Message::Ready => session.forget_page(),
+            page::Message::Repo { id } => return self.choose(ctx, id),
             page::Message::Run { id } => session.select_run(id),
             page::Message::Job { id } => {
                 session.select_job(id);
@@ -168,7 +314,8 @@ impl GhActions {
                 let Some((path, line)) = session.annotation(index) else {
                     return Ok(());
                 };
-                if host::open_location(path, line, 0).is_err() {
+                let path = session.local(path);
+                if host::open_location(&path, line, 0).is_err() {
                     host::notify(
                         NotificationLevel::Warning,
                         "GitHub Actions",
@@ -185,13 +332,43 @@ impl GhActions {
 
     /// Sends the page what it shows. One that isn't loaded yet misses it, and asks when it is.
     fn post(&mut self, index: usize) {
-        let session = &mut self.sessions[index];
-        let log = session.take_log(now());
-        for message in [Some(session.state(now())), log].into_iter().flatten() {
+        let mut state = self.sessions[index].state(now());
+        state["repo"] = json!(self.sessions[index].repo().map(|r| &r.url));
+        state["tabs"] = self.tab_rows(index);
+        let log = self.sessions[index].take_log(now());
+        for message in [Some(state), log].into_iter().flatten() {
             if let Err(e) = host::post_view_message(VIEW, &message.to_string()) {
                 host::log(openidea_plugin::LogLevel::Error, &format!("page: {e}"));
             }
         }
+    }
+}
+
+impl GhActions {
+    /// The tabs of a session's project, named without the owner where that is clear.
+    fn tab_rows(&self, index: usize) -> Value {
+        let at = self
+            .projects
+            .iter()
+            .position(|p| p.sessions.contains(&index));
+        let tabs = at.map(|at| self.tabs(at)).unwrap_or_default();
+        let short = |repo: &Repo| {
+            repo.name
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_lowercase()
+        };
+        let row = |repo: &Repo| {
+            let clear = tabs.iter().filter(|(_, r)| short(r) == short(repo)).count() == 1;
+            let title = if clear {
+                repo.name.rsplit('/').next()
+            } else {
+                None
+            };
+            json!({"id": repo.url, "title": title.unwrap_or(&repo.name), "hint": repo.name})
+        };
+        tabs.iter().map(|(_, repo)| row(repo)).collect()
     }
 }
 
@@ -216,6 +393,9 @@ impl Plugin for GhActions {
     }
 
     fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
+        if events.iter().any(|e| matches!(e, Event::VcsChanged(_))) {
+            self.vcs_changed(ctx);
+        }
         for event in events {
             let Event::Timer(id) = event else { continue };
             let Some((kind, index)) = id.split_once(':') else {
@@ -250,10 +430,17 @@ impl Views for GhActions {
             return Ok(View::message("Open a project to see its workflow runs."));
         }
         let (index, project) = self.session(ctx)?;
-        let session = &mut self.sessions[index];
-        session.drawn = true;
-        if std::mem::take(&mut session.asleep) {
-            session.refresh(false);
+        self.sessions[index].drawn = true;
+        let url = self.sessions[index].repo().map(|r| r.url.clone());
+        let shown = self
+            .projects
+            .iter_mut()
+            .find(|p| p.sessions.contains(&index));
+        if let Some(project) = shown.filter(|p| p.chosen.is_none()) {
+            project.chosen = url;
+        }
+        if self.sessions[index].asleep {
+            self.load(index, &project, false);
         }
         self.pump(index, &project);
         self.post(index);
@@ -278,6 +465,22 @@ impl Views for GhActions {
             _ => Ok(()),
         }
     }
+}
+
+/// The project's Git repositories: none when the IDE may not tell.
+fn git_repositories(project: &Project, root: &str) -> Vec<RepositoryInfo> {
+    let roots = project.vcs_roots().unwrap_or_default();
+    // Only paths in the project can be asked about, and it may be a folder of a larger repository.
+    let info = |dir: &String| project.vcs_repository_at(repos::inside(dir, root).unwrap_or("."));
+    roots
+        .iter()
+        .filter_map(|dir| info(dir).ok().flatten())
+        .collect()
+}
+
+/// Where the chosen repository of a project is stored.
+fn chosen_key(root: &str) -> String {
+    format!("project/{root}/repository")
 }
 
 fn now() -> Millis {

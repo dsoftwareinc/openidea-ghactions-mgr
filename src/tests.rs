@@ -49,8 +49,14 @@ impl Proc for FakeProc {
 }
 
 impl Spawner for FakeGh {
-    fn spawn(&self, args: &[String], _project: &Project) -> Result<Box<dyn Proc>, Error> {
-        let args = args.join(" ");
+    fn spawn(
+        &self,
+        args: &[String],
+        clone: Option<&str>,
+        _: &Project,
+    ) -> Result<Box<dyn Proc>, Error> {
+        let clone = clone.map(|dir| format!("in {dir}: ")).unwrap_or_default();
+        let args = clone + &args.join(" ");
         let answer = self
             .answers
             .borrow()
@@ -97,6 +103,10 @@ struct Ide {
 impl Ide {
     /// With a repository whose run 1 failed and whose run 2 is in progress.
     fn new() -> Self {
+        Self::with(&["project.read", "process:gh"])
+    }
+
+    fn with(capabilities: &[&str]) -> Self {
         let gh = FakeGh::default();
         gh.set(
             "repo view",
@@ -109,9 +119,10 @@ impl Ide {
         gh.set("/artifacts", Ok(ARTIFACTS.into()));
         gh.set("jobs/7/logs", Ok(LOG.into()));
         gh.set("check-runs/7/annotations", Ok(ANNOTATIONS.into()));
-        let mock = MockHost::install().with_capabilities(&["project.read", "process:gh"]);
+        let mock = MockHost::install().with_capabilities(capabilities);
         let plugin = GhActions {
             spawner: Box::new(gh.clone()),
+            projects: Vec::new(),
             sessions: Vec::new(),
         };
         Self { mock, gh, plugin }
@@ -188,10 +199,14 @@ impl Ide {
     /// Lets the requests under way finish.
     fn settle(&mut self) {
         for _ in 0..10 {
-            if !self.mock.timers().contains_key("poll:0") {
+            let timers = self.mock.timers();
+            let polls: Vec<_> = timers.keys().filter(|t| t.starts_with("poll:")).collect();
+            if polls.is_empty() {
                 return;
             }
-            self.fire("poll:0");
+            for timer in polls {
+                self.fire(timer);
+            }
         }
     }
 
@@ -503,10 +518,203 @@ fn drawing_does_not_put_off_reading_the_answers() {
 #[test]
 fn a_timer_after_the_plugin_was_reclaimed_draws_again() {
     let mut ide = Ide::loaded();
+    ide.plugin.projects.clear();
     ide.plugin.sessions.clear();
     let before = ide.mock.refreshed_views().len();
     ide.fire("refresh:0");
     assert_eq!(ide.mock.refreshed_views().len(), before + 1);
+}
+
+const ALL: [&str; 5] = [
+    "project.read",
+    "process:gh",
+    "vcs.read",
+    "storage",
+    "events",
+];
+
+/// A clone in the project's folder `/p`, on `main`.
+fn clone(dir: &str, remotes: &[&str]) -> RepositoryInfo {
+    RepositoryInfo {
+        root: dir.into(),
+        branch: Some("main".into()),
+        remotes: remotes
+            .iter()
+            .map(|url| ("origin".into(), url.to_string()))
+            .collect(),
+        ..RepositoryInfo::default()
+    }
+}
+
+impl Ide {
+    fn with_clones(clones: &[(&str, &[&str])]) -> Self {
+        let mut ide = Self::with(&ALL);
+        ide.mock.set_project_root(Some("/p"));
+        ide.set_clones(clones);
+        ide.draw();
+        ide.settle();
+        ide
+    }
+
+    fn set_clones(&mut self, clones: &[(&str, &[&str])]) {
+        let clones = clones.iter().map(|(dir, remotes)| clone(dir, remotes));
+        self.mock.set_vcs_repositories(clones.collect());
+    }
+
+    fn vcs_changed(&mut self) {
+        let event = Event::VcsChanged("/p".into());
+        self.plugin.handle_events(&[event], &self.mock.invocation());
+        self.settle();
+    }
+
+    fn tabs(&mut self) -> Vec<String> {
+        let state = self.state();
+        let tabs = state["tabs"].as_array().unwrap();
+        tabs.iter()
+            .map(|t| t["title"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+const WEB: (&str, &[&str]) = ("/p/web", &["git@github.com:o/web.git"]);
+const API: (&str, &[&str]) = ("/p/api", &["https://github.com/o/api"]);
+
+#[test]
+fn every_repository_has_a_tab() {
+    let mut ide = Ide::with_clones(&[WEB, API]);
+    assert_eq!(ide.tabs(), ["api", "web"]);
+    let state = ide.state();
+    assert_eq!(state["repo"], "https://github.com/o/api");
+    assert_eq!(state["runs"].as_array().unwrap().len(), 2);
+    let calls = ide.gh.calls();
+    assert_eq!(
+        calls.len(),
+        1,
+        "only the one on screen is asked for: {calls:?}"
+    );
+    assert!(calls[0].contains("repos/o/api/actions/runs"), "{calls:?}");
+
+    ide.select(1, Some(7));
+    ide.gh.calls();
+    ide.send(json!({"op": "repo", "id": "https://github.com/o/web"}));
+    ide.draw();
+    ide.settle();
+    let state = ide.state();
+    assert_eq!(
+        (&state["repo"], &state["run"]),
+        (&json!("https://github.com/o/web"), &Value::Null)
+    );
+    let calls = ide.gh.calls();
+    assert!(
+        calls.len() == 1 && calls[0].contains("repos/o/web/actions/runs"),
+        "{calls:?}"
+    );
+
+    // The one that isn't on screen is left alone.
+    ide.fire("refresh:0");
+    ide.settle();
+    assert!(ide.gh.calls().is_empty());
+
+    let logs = ide.logs_sent();
+    ide.send(json!({"op": "repo", "id": "https://github.com/o/api"}));
+    ide.draw();
+    ide.settle();
+    assert_eq!(
+        ide.state()["job"]["id"],
+        7,
+        "what was selected there still is"
+    );
+    assert_eq!(ide.logs_sent(), logs + 1);
+    assert_eq!(
+        ide.gh.calls().len(),
+        1,
+        "refreshed, without loading the rest again"
+    );
+}
+
+#[test]
+fn the_chosen_repository_is_remembered() {
+    let mut ide = Ide::with_clones(&[WEB, API]);
+    ide.send(json!({"op": "repo", "id": "https://github.com/o/web"}));
+    ide.plugin.projects.clear();
+    ide.plugin.sessions.clear();
+    assert_eq!(ide.state()["repo"], "https://github.com/o/web");
+
+    // It is gone.
+    ide.set_clones(&[API]);
+    ide.vcs_changed();
+    assert_eq!(ide.state()["repo"], "https://github.com/o/api");
+    assert_eq!(ide.tabs(), ["api"]);
+}
+
+#[test]
+fn a_new_clone_gets_a_tab_and_equal_names_their_owner() {
+    let mut ide = Ide::with_clones(&[API]);
+    ide.select(1, None);
+    let new: [(&str, &[&str]); 4] = [
+        API,
+        WEB,
+        ("/p/fork", &["https://github.com/me/web"]),
+        ("/p/a", &["https://github.com/o/a"]),
+    ];
+    ide.set_clones(&new);
+    ide.vcs_changed();
+    assert_eq!(ide.tabs(), ["a", "api", "me/web", "o/web"]);
+    assert_eq!(
+        ide.state()["run"]["id"],
+        1,
+        "the one on screen stays as it is"
+    );
+}
+
+#[test]
+fn gh_identifies_other_hosts() {
+    let mut ide = Ide::with(&ALL);
+    ide.gh.set(
+        "in /p/ghe: repo view",
+        Ok(r#"{"nameWithOwner":"o/inner","url":"https://ghe.example.com/o/inner"}"#.into()),
+    );
+    ide.gh.set(
+        "in /p/lab: repo view",
+        Err("none of the git remotes configured".into()),
+    );
+    ide.mock.set_project_root(Some("/p"));
+    let clones: [(&str, &[&str]); 3] = [
+        API,
+        ("/p/ghe", &["git@work:o/inner.git"]),
+        ("/p/lab", &["https://gitlab.com/o/r"]),
+    ];
+    ide.set_clones(&clones);
+    ide.draw();
+    ide.settle();
+    assert_eq!(ide.tabs(), ["api", "inner"]);
+    ide.gh.calls();
+    ide.vcs_changed();
+    assert!(
+        !ide.gh.calls().iter().any(|c| c.contains("repo view")),
+        "asked once"
+    );
+    ide.send(json!({"op": "repo", "id": "https://ghe.example.com/o/inner"}));
+    ide.draw();
+    ide.settle();
+    let calls = ide.gh.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("--hostname ghe.example.com repos/o/inner/actions/runs")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn an_annotation_opens_the_file_in_its_clone() {
+    let mut ide = Ide::with_clones(&[API]);
+    ide.select(1, Some(7));
+    ide.send(json!({"op": "annotation", "index": 0}));
+    assert_eq!(
+        ide.mock.opened_locations(),
+        [("api/src/app.py".to_owned(), 41, 0)]
+    );
 }
 
 /// The real `gh`, on the repository in `GHA_TEST_REPO_DIR`: `cargo test -- --ignored`.
@@ -515,7 +723,12 @@ fn a_timer_after_the_plugin_was_reclaimed_draws_again() {
 fn live() {
     struct Real(String);
     impl Spawner for Real {
-        fn spawn(&self, args: &[String], _: &Project) -> Result<Box<dyn Proc>, Error> {
+        fn spawn(
+            &self,
+            args: &[String],
+            _: Option<&str>,
+            _: &Project,
+        ) -> Result<Box<dyn Proc>, Error> {
             let out = std::process::Command::new("gh")
                 .args(args)
                 .current_dir(&self.0)

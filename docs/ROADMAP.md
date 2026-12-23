@@ -11,6 +11,7 @@ OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
   leaves it out. *To decide: which licensed features to offer here at all.*
 - **`gh` does the hard parts**: sign-in, tokens, proxies, Enterprise servers and encrypting secrets.
 - **The tool window is a web page** since 0.2.0: the IDE's own lists take only its icons, and its detail pane only text.
+- **A tab per repository** is part of that page: the IDE can't add tabs for what is found at run time.
 - **Dialogs** are either a chain of simple prompts or a web page from the package.
 
 ## Phase 1: watch (done, 0.1.0)
@@ -28,7 +29,6 @@ open on GitHub, settings for the refresh interval and number of runs.
 | Matrix and reusable-workflow jobs grouped | Split job names on ` / ` and `(…)`, an extra tree level with a combined status | Port the JetBrains grouping |
 | Log viewer: colours, folding, search, soft-wrap, next error, timestamps | A `webTabs` page in the editor area, fed with `post_tab_message`; the text pane stays as the quick look | The largest item of this phase. Keep ANSI codes and timestamps in `joblog.rs` |
 | Copy or save the full log | `clipboard`; `openidea.saveFile` from the web page | |
-| One tab per repository | `Project::vcs_roots`; a repository level at the top of the tree when there are several | |
 | Hover details | Not available for tree items; the details pane has them | |
 
 ## Phase 3: act on runs (0.3)

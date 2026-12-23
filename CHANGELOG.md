@@ -2,6 +2,7 @@
 
 ### 🚀 Features
 
+- A tab per repository, for projects with several
 - Selecting a run lists its jobs on the right, with tabs for its artifacts and details. A job opens below them
 - *Artifacts* tab: name, size and expiry of a run's artifacts. *Download* fetches one with the browser
 - *Annotations* tab of a job: errors first, and a click opens the file at the line

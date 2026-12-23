@@ -35,6 +35,10 @@ const ICONS: [(&str, &str); 12] = icons![
 pub enum Message {
     /// The page was loaded, and shows nothing yet.
     Ready,
+    /// Show another repository, by its address.
+    Repo {
+        id: String,
+    },
     Run {
         id: u64,
     },

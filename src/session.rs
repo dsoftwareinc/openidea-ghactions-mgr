@@ -1,4 +1,4 @@
-//! What the tool window knows about one project's repository, and how it shows it.
+//! What the tool window knows about one repository of a project, and how it shows it.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::gh::{Request, Running};
 use crate::joblog::JobLog;
 use crate::model::{Annotation, Artifact, Job, Millis, Repo, Run, State, Step, ago};
+use crate::repos::{self, Found};
 
 /// Logs kept in memory, oldest dropped first.
 const MAX_LOG_BYTES: usize = 32 << 20;
@@ -72,8 +73,13 @@ fn is_current<T>(all: &BTreeMap<u64, OfRun<T>>, run: &Run) -> bool {
 }
 
 pub struct Session {
+    /// The project's folder.
     pub root: String,
+    /// The folder of the repository's clone.
+    pub dir: String,
     repo: Option<Repo>,
+    /// The repository was known from the remote, without asking `gh`.
+    named: bool,
     runs: Option<Vec<Run>>,
     /// Why the last load of the repository or its runs failed.
     error: Option<String>,
@@ -93,16 +99,18 @@ pub struct Session {
     pub poll_due: Option<Millis>,
     /// The view was drawn since the last automatic refresh, so someone may be looking at it.
     pub drawn: bool,
-    /// Automatic refresh stopped, because the view is hidden.
+    /// Not on screen, so not refreshed. To be refreshed when it is drawn.
     pub asleep: bool,
     pub runs_shown: u32,
 }
 
 impl Session {
-    pub fn new(root: String, runs_shown: u32) -> Self {
-        let mut session = Self {
+    pub fn new(root: String, found: Found, runs_shown: u32) -> Self {
+        Self {
             root,
-            repo: None,
+            dir: found.dir,
+            named: found.repo.is_some(),
+            repo: found.repo,
             runs: None,
             error: None,
             jobs: BTreeMap::new(),
@@ -115,12 +123,40 @@ impl Session {
             queue: VecDeque::new(),
             running: Vec::new(),
             poll_due: None,
-            drawn: true,
-            asleep: false,
+            drawn: false,
+            asleep: true,
             runs_shown,
-        };
-        session.refresh(false);
-        session
+        }
+    }
+
+    /// Whether this is the session of a repository that was found.
+    pub fn is_of(&self, root: &str, found: &Found) -> bool {
+        self.root == root
+            && match (&self.repo, &found.repo) {
+                (Some(a), Some(b)) => a.same(b),
+                // One that `gh` identified is still found without a name.
+                (_, None) => self.dir == found.dir && !self.named,
+                (None, Some(_)) => false,
+            }
+    }
+
+    /// Finds out which repository this is, if that is unknown and wasn't tried.
+    pub fn identify(&mut self) {
+        if self.repo.is_none() && self.error.is_none() {
+            self.request(Request::Repo);
+        }
+    }
+
+    /// Lets a repository that `gh` didn't know be tried again.
+    pub fn forget_failure(&mut self) {
+        if self.repo.is_none() {
+            self.error = None;
+        }
+    }
+
+    /// Where `gh` has to look for the repository, if not in the project's folder.
+    pub fn clone_dir(&self) -> Option<&str> {
+        (self.dir != self.root).then_some(self.dir.as_str())
     }
 
     pub fn repo(&self) -> Option<&Repo> {
@@ -165,9 +201,9 @@ impl Session {
                 match answer.and_then(|a| serde_json::from_str(&a).map_err(unexpected)) {
                     Ok(repo) => {
                         self.repo = Some(repo);
-                        self.request(Request::Runs {
-                            count: self.runs_shown,
-                        });
+                        // Its runs are loaded when it is drawn.
+                        self.error = None;
+                        self.asleep = true;
                         return false;
                     }
                     Err(e) => self.error = Some(e),
@@ -328,6 +364,14 @@ impl Session {
     pub fn annotation(&self, index: usize) -> Option<(&str, u32)> {
         let annotations = self.annotations.get(&self.job?)?.as_ref().ok()?;
         annotations.get(index)?.location()
+    }
+
+    /// The path in the project of a file of the repository.
+    pub fn local(&self, path: &str) -> String {
+        let absolute = format!("{}/{path}", self.dir.trim_end_matches('/'));
+        repos::inside(&absolute, &self.root)
+            .unwrap_or(&absolute)
+            .to_owned()
     }
 
     fn log(&self, job: u64) -> Option<&Result<JobLog, String>> {

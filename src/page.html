@@ -1,6 +1,7 @@
 <style>
   html, body { height: 100%; }
-  body { margin: 0; display: flex; overflow: hidden; }
+  body { margin: 0; display: flex; flex-direction: column; overflow: hidden; }
+  #main { display: flex; flex: 1; min-height: 0; min-width: 0; }
   * { box-sizing: border-box; }
   @keyframes rotate-keyframes { to { transform: rotate(360deg); } }
   .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; }
@@ -50,14 +51,17 @@
   [hidden] { display: none !important; }
   /* Docked at a side: one above the other. */
   @media (max-width: 560px) {
-    body { flex-direction: column; }
+    #main { flex-direction: column; }
     .bar { width: auto; height: 5px; cursor: row-resize; background: linear-gradient(var(--openidea-border), var(--openidea-border)) center / 100% 1px no-repeat; }
   }
 </style>
+<div id="repos" class="tabs" role="tablist" aria-label="Repositories" hidden></div>
+<div id="main">
 <div id="message" class="message"></div>
 <div id="runs" class="pane" hidden><div class="scroll" role="listbox" aria-label="Workflow runs"></div></div>
 <div class="bar" data-for="runs" hidden></div>
 <div id="run" class="pane" hidden></div>
+</div>
 <div id="menu" hidden><button>Open on GitHub</button></div>
 <script>
 "use strict";
@@ -87,8 +91,9 @@ const label = (item) => [icon(item.icon), el("span", { className: "title", textC
 
 let state = null;
 let log = null;
-/** What is selected here, to select it again when the plugin was restarted. */
-const selected = { run: null, job: null };
+/** What is selected in each repository, to select it again when the plugin was restarted. */
+const selections = {};
+const selection = () => (selections[state.repo] ??= { run: null, job: null });
 const tabs = { run: "jobs", job: "log" };
 
 /** Draws into `box` when `value` isn't what it already shows, keeping the scroll position and focus. */
@@ -151,6 +156,15 @@ $("#run").append(
 function draw() {
   if (!state) return;
   const { run, job, message } = state;
+  const repos = $("#repos");
+  repos.hidden = state.tabs.length < 2;
+  update(repos, [state.tabs, state.repo], () => state.tabs.map((tab) => el("button", {
+    textContent: tab.title,
+    title: tab.hint,
+    data: { key: tab.id },
+    attrs: { role: "tab", "aria-selected": String(tab.id === state.repo) },
+    onclick: () => { if (tab.id !== state.repo) post({ op: "repo", id: tab.id }); },
+  })));
   $("#message").hidden = !!state.runs.length;
   $("#message").textContent = message ?? "";
   for (const e of document.querySelectorAll("#runs, .bar[data-for=runs], #run")) e.hidden = !state.runs.length;
@@ -232,6 +246,7 @@ function logText(text) {
 }
 
 function selectRun(id) {
+  const selected = selection();
   if (selected.run === id && state.run) return;
   Object.assign(selected, { run: id, job: null });
   tabs.run = "jobs";
@@ -239,6 +254,7 @@ function selectRun(id) {
 }
 
 function selectJob(id) {
+  const selected = selection();
   if (selected.job === id && state.job) return;
   selected.job = id;
   post({ op: "job", id });
@@ -249,7 +265,9 @@ openidea.onMessage((text) => {
   if (message.root !== root) return;
   if (message.type === "log") log = message;
   else {
+    if (state && state.repo !== message.repo) for (const box of document.querySelectorAll(".scroll")) box.scrollTop = 0;
     state = message;
+    const selected = selection();
     // The plugin forgets everything when it was idle for long: tell it again, once what was selected is listed.
     if (!state.run && state.runs.some((r) => r.id === selected.run)) post({ op: "run", id: selected.run });
     else if (state.run && !state.job && state.run.jobs.items?.some((j) => j.id === selected.job)) post({ op: "job", id: selected.job });

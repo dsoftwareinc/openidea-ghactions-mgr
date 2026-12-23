@@ -14,10 +14,14 @@ activation = ["on-view:runs"]
 
 [capabilities]
 required = ["process:gh", "project.read"]
+optional = ["vcs.read", "events", "storage"]
 
 [capabilities.reasons]
 "process:gh" = "Reads workflow runs, jobs and logs from GitHub with your existing gh sign-in."
 "project.read" = "Finds the project's folder, so gh can tell which repository it belongs to, and opens the files that annotations are about."
+"vcs.read" = "Finds the project's Git repositories and their remotes, for a tab per repository."
+"events" = "Notices a new clone or remote."
+"storage" = "Remembers the repository you looked at last."
 
 [contributes.settings]
 schema = "settings.schema.json"

@@ -20,7 +20,7 @@ const JOB_FIELDS: &str = ".jobs[] | {id, name, status, conclusion, started_at, c
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// Which repository the project belongs to.
+    /// Which repository a clone belongs to.
     Repo,
     Runs {
         count: u32,
@@ -100,7 +100,13 @@ pub trait Proc {
 }
 
 pub trait Spawner {
-    fn spawn(&self, args: &[String], project: &Project) -> Result<Box<dyn Proc>, Error>;
+    /// Starts `gh` in the project's folder, or for the clone in another one.
+    fn spawn(
+        &self,
+        args: &[String],
+        clone: Option<&str>,
+        project: &Project,
+    ) -> Result<Box<dyn Proc>, Error>;
 }
 
 /// Runs the real `gh`, through the IDE.
@@ -113,13 +119,23 @@ impl Proc for Child {
 }
 
 impl Spawner for HostSpawner {
-    fn spawn(&self, args: &[String], project: &Project) -> Result<Box<dyn Proc>, Error> {
+    fn spawn(
+        &self,
+        args: &[String],
+        clone: Option<&str>,
+        project: &Project,
+    ) -> Result<Box<dyn Proc>, Error> {
         let options = ProcessOptions {
             max_output_bytes: Some(MAX_OUTPUT_BYTES),
             buffer_bytes: Some(4 << 20),
         };
-        let child =
-            host::start_stream(&Command::new("gh").args(args), Some(project), Some(options))?;
+        let mut command = Command::new("gh").args(args);
+        // A process can only be started in the project's folder.
+        command.env = clone
+            .map(|dir| ("GIT_DIR".into(), format!("{dir}/.git")))
+            .into_iter()
+            .collect();
+        let child = host::start_stream(&command, Some(project), Some(options))?;
         Ok(Box::new(child))
     }
 }

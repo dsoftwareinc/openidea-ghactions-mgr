@@ -21,6 +21,11 @@ impl Repo {
             .map_or(self.url.as_str(), |(_, r)| r);
         rest.split('/').next().unwrap_or(rest)
     }
+
+    /// GitHub takes names in any case.
+    pub fn same(&self, other: &Self) -> bool {
+        self.url.eq_ignore_ascii_case(&other.url)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
