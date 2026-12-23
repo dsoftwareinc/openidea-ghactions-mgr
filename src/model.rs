@@ -68,6 +68,16 @@ pub struct Step {
     pub completed_at: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Artifact {
+    pub id: u64,
+    pub name: String,
+    pub size_in_bytes: u64,
+    #[serde(default)]
+    pub expired: bool,
+    pub expires_at: Option<String>,
+}
+
 /// Where a run, job or step stands, from GitHub's `status` and `conclusion`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -169,6 +179,38 @@ impl Step {
             now,
         )
     }
+}
+
+impl Artifact {
+    pub fn detail(&self, now: Millis) -> String {
+        let size = human_size(self.size_in_bytes);
+        if self.expired {
+            return format!("{size} · expired");
+        }
+        match self.expires_at.as_deref().and_then(parse_time) {
+            Some(end) => match (end - now).max(0) / 86_400_000 {
+                0 => format!("{size} · expires today"),
+                1 => format!("{size} · expires in 1 day"),
+                days => format!("{size} · expires in {days} days"),
+            },
+            None => size,
+        }
+    }
+}
+
+fn human_size(bytes: u64) -> String {
+    let mut size = bytes as f64;
+    for unit in ["B", "KB", "MB"] {
+        if size < 1000.0 {
+            return if unit == "B" {
+                format!("{bytes} B")
+            } else {
+                format!("{size:.1} {unit}")
+            };
+        }
+        size /= 1000.0;
+    }
+    format!("{size:.1} GB")
 }
 
 fn elapsed(start: &str, end: Option<&str>, now: Millis) -> Option<String> {
@@ -318,6 +360,21 @@ mod tests {
                 "{status:?} {conclusion:?}"
             );
         }
+    }
+
+    #[test]
+    fn artifacts_say_their_size_and_expiry() {
+        let now = parse_time("2026-12-19T12:00:00Z").unwrap();
+        let mut a = Artifact {
+            size_in_bytes: 12_345_678,
+            expires_at: Some("2026-12-21T13:00:00Z".into()),
+            ..Artifact::default()
+        };
+        assert_eq!(a.detail(now), "12.3 MB · expires in 2 days");
+        a.expired = true;
+        a.size_in_bytes = 512;
+        assert_eq!(a.detail(now), "512 B · expired");
+        assert_eq!(human_size(3_000_000_000), "3.0 GB");
     }
 
     #[test]

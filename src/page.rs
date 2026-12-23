@@ -14,7 +14,8 @@ macro_rules! icons {
     };
 }
 
-const ICONS: [(&str, &str); 8] = icons![
+const ICONS: [(&str, &str); 9] = icons![
+    "artifact",
     "cancelled",
     "checkmark",
     "in-progress",

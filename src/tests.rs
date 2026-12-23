@@ -106,6 +106,7 @@ impl Ide {
             + &run(1, "completed", "failure", "2026-12-19T10:01:00Z");
         gh.set("actions/runs?", Ok(runs));
         gh.set("runs/1/jobs", Ok(job("completed", "failure")));
+        gh.set("/artifacts", Ok(ARTIFACTS.into()));
         gh.set("jobs/7/logs", Ok(LOG.into()));
         let mock = MockHost::install().with_capabilities(&["project.read", "process:gh"]);
         let plugin = GhActions {
@@ -202,6 +203,9 @@ impl Ide {
     }
 }
 
+const ARTIFACTS: &str = r#"{"id":55,"name":"app-linux","size_in_bytes":2500000,"expired":false,"expires_at":null}
+{"id":56,"name":"old","size_in_bytes":10,"expired":true,"expires_at":"2026-12-01T00:00:00Z"}
+"#;
 #[test]
 fn lists_runs() {
     let mut ide = Ide::new();
@@ -227,7 +231,7 @@ fn lists_runs() {
 }
 
 #[test]
-fn a_run_shows_its_jobs() {
+fn a_run_shows_its_jobs_and_artifacts() {
     let mut ide = Ide::loaded();
     ide.send(json!({"op": "run", "id": 1}));
     assert_eq!(ide.state()["run"]["jobs"], json!({"message": "Loading…"}));
@@ -241,6 +245,10 @@ fn a_run_shows_its_jobs() {
         (&json!("test"), &json!("x"))
     );
     assert_eq!(jobs[0]["detail"], "failed · 9s");
+    let artifacts = &run["artifacts"]["items"];
+    assert_eq!(artifacts[0]["title"], "app-linux");
+    assert_eq!(artifacts[0]["detail"], "2.5 MB");
+    assert_eq!(artifacts[1]["detail"], "10 B · expired");
     assert!(
         run["info"]
             .as_array()
@@ -379,14 +387,21 @@ fn what_failed_to_load_is_explained_and_tried_again_by_hand() {
     let mut ide = Ide::loaded();
     let missing = || Err("gh: Not Found (HTTP 404)".to_owned());
     ide.gh.set("jobs/7/logs", missing());
+    ide.gh.set("/artifacts", missing());
     ide.select(1, Some(7));
     let state = ide.state();
     let text = state["job"]["log"].as_str().unwrap();
     assert!(text.contains("expired"), "{text}");
+    assert_eq!(
+        state["run"]["artifacts"]["message"],
+        "gh: Not Found (HTTP 404)"
+    );
     ide.gh.set("jobs/7/logs", Ok(LOG.into()));
+    ide.gh.set("/artifacts", Ok(String::new()));
     ide.refresh();
     let state = ide.state();
     assert_eq!(state["job"]["log"], Value::Null);
+    assert_eq!(state["run"]["artifacts"]["items"], json!([]));
     assert!(ide.log().is_some());
 }
 
@@ -417,7 +432,9 @@ fn opens_pages_on_github() {
     command(&mut ide);
     ide.select(1, Some(7));
     command(&mut ide);
-    ide.send(json!({"op": "open", "key": "step:1:7:2"}));
+    for key in ["step:1:7:2", "artifact:1:55"] {
+        ide.send(json!({"op": "open", "key": key}));
+    }
     ide.handle(ViewEvent::Button("open-on-github".into()));
     assert_eq!(
         ide.mock.opened_urls(),
@@ -426,6 +443,7 @@ fn opens_pages_on_github() {
             "https://github.com/o/r/actions/runs/1",
             "https://github.com/o/r/actions/runs/1/job/7",
             "https://github.com/o/r/actions/runs/1/job/7#step:2:1",
+            "https://github.com/o/r/actions/runs/1/artifacts/55",
             "https://github.com/o/r/actions",
         ]
     );
@@ -492,6 +510,7 @@ fn live() {
     ide.send(json!({"op": "run", "id": done["id"]}));
     ide.settle();
     let run = ide.state()["run"].take();
+    assert!(run["artifacts"]["items"].is_array(), "{run}");
     let job = &run["jobs"]["items"][0];
     ide.send(json!({"op": "job", "id": job["id"]}));
     ide.settle();

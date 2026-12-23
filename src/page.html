@@ -143,6 +143,7 @@ $("#run").append(
       el("div", { className: "tabs", attrs: { role: "tablist" } }),
       el("div", { id: "log", className: "scroll", data: { tab: "log" }, tabIndex: -1 }),
       el("div", { className: "scroll", data: { tab: "info" } }))),
+  el("div", { className: "scroll", data: { tab: "artifacts" } }),
   el("div", { className: "scroll", data: { tab: "info" } }));
 
 function draw() {
@@ -165,8 +166,12 @@ function draw() {
     section(jobs, { message: "Select a workflow run to see its jobs." });
     return;
   }
-  tabStrip("run", strip, [["jobs", "Jobs", run.jobs.items?.length], ["info", "Run"]], run.key);
+  tabStrip("run", strip, [["jobs", "Jobs", run.jobs.items?.length], ["artifacts", "Artifacts", run.artifacts.items?.length], ["info", "Run"]], run.key);
   section(jobs, run.jobs, "No jobs", (items) => list(jobs, items, job?.id, selectJob));
+  const artifacts = $(":scope > [data-tab=artifacts]", pane);
+  section(artifacts, run.artifacts, "This run has no artifacts.", (items) => update(artifacts, items, () => items.map((a) =>
+    el("div", { className: "row", data: { key: a.key } }, ...label(a), el("span", { className: "spacer" }),
+      a.expired ? null : el("button", { className: "link", textContent: "Download", title: "Download with the browser", onclick: () => post({ op: "open", key: a.key }) })))));
   info($(":scope > [data-tab=info]", pane), run.info);
   if (job) drawJob(job);
 }

@@ -7,8 +7,9 @@ Watch your GitHub Actions workflow runs, browse their jobs and steps, and read t
 ## What it does
 
 - **Runs on the left, the selected run on the right** in the *GitHub Actions* tool window (<kbd>Ctrl+Alt+G</kbd>): its
-  jobs and details, with status, branch, event, duration and age.
+  jobs, artifacts and details, with status, branch, event, duration and age.
 - **Logs split by step**: select a job for its log, with the failed step open.
+- **Artifacts** of a run, with size and expiry. *Download* fetches one with your browser, signed in to GitHub.
 - **Refreshes on its own** every 30 seconds while the tool window is on screen. Finished runs are not asked for again.
 - **Open on GitHub** from the right-click menu of a run, job or step.
 - **GitHub Enterprise Server** works when `gh` is signed in to it.
@@ -25,7 +26,7 @@ What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 | Capability     | Why                                                                                              |
 |----------------|--------------------------------------------------------------------------------------------------|
-| `process:gh`   | Reads runs, jobs and logs with your `gh` sign-in. It only runs `gh repo view` and read-only `gh api` requests. The plugin never sees your token. |
+| `process:gh`   | Reads runs, jobs, logs and artifact lists with your `gh` sign-in. It only runs `gh repo view` and read-only `gh api` requests. The plugin never sees your token. |
 | `project.read` | Finds the project's folder, so that `gh` can tell which repository it belongs to.                 |
 
 ## Limits

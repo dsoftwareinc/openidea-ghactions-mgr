@@ -13,6 +13,7 @@ const TIMEOUT_MS: Millis = 120_000;
 
 const RUN_FIELDS: &str = ".workflow_runs[] | {id, name, display_title, status, conclusion, event, head_branch, \
      head_sha, run_number, run_attempt, run_started_at, updated_at, html_url, actor: .actor.login}";
+const ARTIFACT_FIELDS: &str = ".artifacts[] | {id, name, size_in_bytes, expired, expires_at}";
 const JOB_FIELDS: &str = ".jobs[] | {id, name, status, conclusion, started_at, completed_at, html_url, runner_name, \
      labels, steps: [(.steps // [])[] | {number, name, status, conclusion, started_at, completed_at}]}";
 
@@ -28,6 +29,11 @@ pub enum Request {
         run: u64,
         updated_at: String,
     },
+    /// The artifacts of a run, as of the run's `updated_at`.
+    Artifacts {
+        run: u64,
+        updated_at: String,
+    },
     Log {
         job: u64,
     },
@@ -39,6 +45,7 @@ impl Request {
         match (self, other) {
             (Self::Repo, Self::Repo) | (Self::Runs { .. }, Self::Runs { .. }) => true,
             (Self::Jobs { run: a, .. }, Self::Jobs { run: b, .. }) => a == b,
+            (Self::Artifacts { run: a, .. }, Self::Artifacts { run: b, .. }) => a == b,
             (Self::Log { job: a }, Self::Log { job: b }) => a == b,
             _ => false,
         }
@@ -68,6 +75,10 @@ impl Request {
             Self::Jobs { run, .. } => {
                 all(format!("actions/runs/{run}/jobs?per_page=100"), JOB_FIELDS)
             }
+            Self::Artifacts { run, .. } => all(
+                format!("actions/runs/{run}/artifacts?per_page=100"),
+                ARTIFACT_FIELDS,
+            ),
             Self::Log { job } => api(format!("actions/jobs/{job}/logs")),
         }
     }

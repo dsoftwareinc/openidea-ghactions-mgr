@@ -6,18 +6,19 @@ use serde_json::{Value, json};
 
 use crate::gh::{Request, Running};
 use crate::joblog::JobLog;
-use crate::model::{Job, Millis, Repo, Run, State, Step, ago};
+use crate::model::{Artifact, Job, Millis, Repo, Run, State, Step, ago};
 
 /// Logs kept in memory, oldest dropped first.
 const MAX_LOG_BYTES: usize = 32 << 20;
 
-/// What the page names a thing by: `run:<run>`, `job:<run>:<job>` or
-/// `step:<run>:<job>:<number>`.
+/// What the page names a thing by: `run:<run>`, `job:<run>:<job>`, `step:<run>:<job>:<number>` or
+/// `artifact:<run>:<artifact>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Run(u64),
     Job(u64, u64),
     Step(u64, u64, u32),
+    Artifact(u64, u64),
 }
 
 impl Key {
@@ -28,6 +29,7 @@ impl Key {
         match (kind, ids.as_slice()) {
             ("run", &[run]) => Some(Self::Run(run)),
             ("job", &[run, job]) => Some(Self::Job(run, job)),
+            ("artifact", &[run, artifact]) => Some(Self::Artifact(run, artifact)),
             ("step", &[run, job, step]) => Some(Self::Step(run, job, step.try_into().ok()?)),
             _ => None,
         }
@@ -40,11 +42,12 @@ impl std::fmt::Display for Key {
             Self::Run(run) => write!(f, "run:{run}"),
             Self::Job(run, job) => write!(f, "job:{run}:{job}"),
             Self::Step(run, job, step) => write!(f, "step:{run}:{job}:{step}"),
+            Self::Artifact(run, artifact) => write!(f, "artifact:{run}:{artifact}"),
         }
     }
 }
 
-/// The jobs of a run.
+/// The jobs or artifacts of a run.
 struct OfRun<T> {
     /// The run's `updated_at` when they were asked for: they are outdated once it changes.
     updated_at: String,
@@ -75,6 +78,7 @@ pub struct Session {
     /// Why the last load of the repository or its runs failed.
     error: Option<String>,
     jobs: BTreeMap<u64, OfRun<Job>>,
+    artifacts: BTreeMap<u64, OfRun<Artifact>>,
     logs: VecDeque<(u64, Result<JobLog, String>)>,
     /// The run and job selected in the page.
     run: Option<u64>,
@@ -100,6 +104,7 @@ impl Session {
             runs: None,
             error: None,
             jobs: BTreeMap::new(),
+            artifacts: BTreeMap::new(),
             logs: VecDeque::new(),
             run: None,
             job: None,
@@ -138,6 +143,7 @@ impl Session {
     pub fn refresh(&mut self, by_hand: bool) {
         if by_hand {
             self.jobs.retain(|_, j| j.items.is_ok());
+            self.artifacts.retain(|_, a| a.items.is_ok());
             self.logs.retain(|(_, log)| log.is_ok());
         }
         self.request(match self.repo {
@@ -179,6 +185,11 @@ impl Session {
                 }
                 false
             }
+            Request::Artifacts { run, updated_at } => {
+                let artifacts = answer.and_then(|a| lines(&a));
+                store(&mut self.artifacts, run, updated_at, artifacts);
+                false
+            }
             Request::Log { job } => {
                 if let Some(of) = self.find_job(job) {
                     let log = answer.map(|raw| JobLog::parse(&raw, of));
@@ -194,6 +205,7 @@ impl Session {
         self.error = None;
         let listed = |id: &u64| runs.iter().any(|r| r.id == *id);
         self.jobs.retain(|id, _| listed(id));
+        self.artifacts.retain(|id, _| listed(id));
         self.run = self.run.filter(listed);
         self.runs = Some(runs);
         self.need_of_run();
@@ -225,7 +237,7 @@ impl Session {
         self.log_sent = None;
     }
 
-    /// Asks for the jobs of the selected run, unless the ones there are still right.
+    /// Asks for the jobs and artifacts of the selected run, unless the ones there are still right.
     fn need_of_run(&mut self) {
         let Some(run) = self.run.and_then(|run| self.find_run(run)) else {
             self.job = None;
@@ -233,8 +245,15 @@ impl Session {
         };
         let (id, updated_at) = (run.id, run.updated_at.clone());
         let jobs = is_current(&self.jobs, run);
+        let artifacts = is_current(&self.artifacts, run);
         if !jobs {
             self.request(Request::Jobs {
+                run: id,
+                updated_at: updated_at.clone(),
+            });
+        }
+        if !artifacts {
+            self.request(Request::Artifacts {
                 run: id,
                 updated_at,
             });
@@ -307,6 +326,11 @@ impl Session {
                 "{}#step:{step}:1",
                 self.job(run, job)?.html_url.as_ref()?
             )),
+            // The browser, signed in to GitHub, downloads the artifact from there.
+            Key::Artifact(run, artifact) => Some(format!(
+                "{}/artifacts/{artifact}",
+                self.find_run(run)?.html_url
+            )),
         }
     }
 
@@ -338,6 +362,14 @@ impl Session {
                 "key": Key::Run(run.id).to_string(),
                 "title": run.display_title,
                 "jobs": section(self.jobs.get(&run.id).map(|j| &j.items), |_, job| job_row(run.id, job, now)),
+                "artifacts": section(self.artifacts.get(&run.id).map(|a| &a.items), |_, a| json!({
+                    "id": a.id,
+                    "key": Key::Artifact(run.id, a.id).to_string(),
+                    "title": a.name,
+                    "icon": "artifact",
+                    "detail": a.detail(now),
+                    "expired": a.expired,
+                })),
                 "info": run_info(run, now),
             })),
             "job": run.zip(job).map(|(run, job)| json!({
