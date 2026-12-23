@@ -2,7 +2,7 @@
 
 ### 🚀 Features
 
-- Selecting a run lists its jobs on the right, with tabs for its artifacts and details. A job opens beside the list
+- Selecting a run lists its jobs on the right, with tabs for its artifacts and details. A job opens below them
 - *Artifacts* tab: name, size and expiry of a run's artifacts. *Download* fetches one with the browser
 - *Annotations* tab of a job: errors first, and a click opens the file at the line
 - The log is one list of steps that open and close, with the failed one open and errors in color

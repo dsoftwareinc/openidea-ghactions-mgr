@@ -6,9 +6,11 @@
   .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1; }
   #runs { flex: 0 0 42%; }
   #jobs { flex: 1; }
-  .split #jobs { flex: 0 0 34%; }
+  /* As high as its jobs need, until the bar below it is dragged. */
+  .split #jobs { flex: 0 0 auto; max-height: 40%; }
   .bar { flex: none; width: 5px; cursor: col-resize; background: linear-gradient(var(--openidea-border), var(--openidea-border)) center / 1px 100% no-repeat; }
-  .row-of-panes { display: flex; flex: 1; min-height: 0; }
+  .bar[data-for=jobs] { width: auto; height: 5px; cursor: row-resize; background: linear-gradient(var(--openidea-border), var(--openidea-border)) center / 100% 1px no-repeat; }
+  .stack { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .scroll { overflow: auto; flex: 1; min-height: 0; outline: none; }
   .row { display: flex; align-items: center; gap: 6px; padding: 0 8px; min-height: var(--openidea-list-row-height, 24px); white-space: nowrap; cursor: default; }
   .row:hover { background: var(--openidea-bg-hover); }
@@ -26,7 +28,7 @@
   .tabs button[aria-selected=true] { border-bottom-color: var(--openidea-accent); }
   .count { color: var(--openidea-fg-muted); margin-left: 4px; }
   .spacer { flex: 1; min-width: 8px; }
-  .tabs .link, .link { color: var(--openidea-link); background: none; border: 0; font: inherit; cursor: pointer; padding: 2px 4px; white-space: nowrap; }
+  .link { color: var(--openidea-link); background: none; border: 0; font: inherit; cursor: pointer; padding: 2px 4px; white-space: nowrap; }
   .link:hover { text-decoration: underline; }
   summary { list-style: none; }
   summary::before { content: "▸"; width: 10px; color: var(--openidea-fg-muted); }
@@ -48,7 +50,7 @@
   [hidden] { display: none !important; }
   /* Docked at a side: one above the other. */
   @media (max-width: 560px) {
-    body, .row-of-panes { flex-direction: column; }
+    body { flex-direction: column; }
     .bar { width: auto; height: 5px; cursor: row-resize; background: linear-gradient(var(--openidea-border), var(--openidea-border)) center / 100% 1px no-repeat; }
   }
 </style>
@@ -120,16 +122,12 @@ function section(box, value, empty, draw) {
   else update(box, value, () => [el("div", { className: "message", textContent: value.message ?? empty })]);
 }
 
-function tabStrip(kind, strip, names, key) {
-  update(strip, [names, tabs[kind], key], () => [
-    ...names.map(([id, name, count]) => el("button", {
-      data: { key: id },
-      attrs: { role: "tab", "aria-selected": String(tabs[kind] === id) },
-      onclick: () => { tabs[kind] = id; draw(); },
-    }, name, count ? el("span", { className: "count", textContent: count }) : null)),
-    el("span", { className: "spacer" }),
-    el("button", { className: "link", textContent: "Open on GitHub", data: { key: "open" }, onclick: () => post({ op: "open", key }) }),
-  ]);
+function tabStrip(kind, strip, names) {
+  update(strip, [names, tabs[kind]], () => names.map(([id, name, count]) => el("button", {
+    data: { key: id },
+    attrs: { role: "tab", "aria-selected": String(tabs[kind] === id) },
+    onclick: () => { tabs[kind] = id; draw(); },
+  }, name, count ? el("span", { className: "count", textContent: count }) : null)));
   for (const pane of strip.parentElement.querySelectorAll(":scope > [data-tab]")) pane.hidden = pane.dataset.tab !== tabs[kind];
 }
 
@@ -139,7 +137,7 @@ const info = (box, rows) => update(box, rows, () => [
 
 $("#run").append(
   el("div", { className: "tabs", attrs: { role: "tablist" } }),
-  el("div", { className: "row-of-panes", data: { tab: "jobs" } },
+  el("div", { className: "stack", data: { tab: "jobs" } },
     el("div", { id: "jobs", className: "pane" }, el("div", { className: "scroll", attrs: { role: "listbox", "aria-label": "Jobs" } })),
     el("div", { className: "bar", data: { for: "jobs" } }),
     el("div", { id: "job", className: "pane" },
@@ -170,7 +168,7 @@ function draw() {
     section(jobs, { message: "Select a workflow run to see its jobs." });
     return;
   }
-  tabStrip("run", strip, [["jobs", "Jobs", run.jobs.items?.length], ["artifacts", "Artifacts", run.artifacts.items?.length], ["info", "Run"]], run.key);
+  tabStrip("run", strip, [["jobs", "Jobs", run.jobs.items?.length], ["artifacts", "Artifacts", run.artifacts.items?.length], ["info", "Run"]]);
   section(jobs, run.jobs, "No jobs", (items) => list(jobs, items, job?.id, selectJob));
   const artifacts = $(":scope > [data-tab=artifacts]", pane);
   section(artifacts, run.artifacts, "This run has no artifacts.", (items) => update(artifacts, items, () => items.map((a) =>
@@ -182,7 +180,7 @@ function draw() {
 
 function drawJob(job) {
   const pane = $("#job");
-  tabStrip("job", $(".tabs", pane), [["log", "Log"], ["annotations", "Annotations", job.annotations.items?.length], ["info", "Job"]], job.key);
+  tabStrip("job", $(".tabs", pane), [["log", "Log"], ["annotations", "Annotations", job.annotations.items?.length], ["info", "Job"]]);
   drawLog(job);
   const annotations = $("[data-tab=annotations]", pane);
   section(annotations, job.annotations, "This job has no annotations.", (items) => update(annotations, items, () => items.map((a) =>
@@ -294,6 +292,7 @@ for (const bar of document.querySelectorAll(".bar")) {
     const box = pane.parentElement.getBoundingClientRect();
     const across = getComputedStyle(pane.parentElement).flexDirection === "row";
     const part = across ? (e.clientX - box.left) / box.width : (e.clientY - box.top) / box.height;
+    pane.style.maxHeight = "none";
     pane.style.flex = `0 0 ${Math.min(80, Math.max(15, part * 100))}%`;
   };
 }
