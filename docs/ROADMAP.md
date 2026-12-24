@@ -4,6 +4,8 @@ Every feature in the readme of
 [GitHub Actions Manager for JetBrains IDEs](https://github.com/dsoftwareinc/ghactions-manager), how it can be built on
 OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
 
+**Now:** 0.2.0 is released and listed in OpenIDEA's marketplace. Phase 1 is done and phase 2 in part.
+
 ## Differences that shape the plan
 
 - **No paid licences.** OpenIDEA's marketplace has no payment or licence mechanism, and its registry only lists plugins
@@ -19,22 +21,29 @@ OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
 Runs → jobs → steps tree, logs by step, failed step first, details of runs and jobs, automatic refresh while visible,
 open on GitHub, settings for the refresh interval and number of runs.
 
-## Phase 2: complete the viewer (0.2)
+## Phase 2: complete the viewer (in part, 0.2.0)
 
-Done: a tab per repository, filters by workflow, branch, actor, status and event, and the current branch.
+Done in 0.2.0:
+
+- A tab per repository
+- Filters by workflow, branch, actor, status and event, starting with the current branch
+- The selected run's jobs, artifacts and details in tabs, and the selected job's log, annotations and details below them
+- The log as one list of steps that open and close, with errors in color and long lines wrapped
+
+Still to do:
 
 | Feature | How | Notes |
 |---|---|---|
-| Older runs | A “Load more” item at the end of the tree; `page=` | |
-| Matrix and reusable-workflow jobs grouped | Split job names on ` / ` and `(…)`, an extra tree level with a combined status | Port the JetBrains grouping |
-| Log viewer: colours, folding, search, soft-wrap, next error, timestamps | A `webTabs` page in the editor area, fed with `post_tab_message`; the text pane stays as the quick look | The largest item of this phase. Keep ANSI codes and timestamps in `joblog.rs` |
+| Older runs | A “Load more” item at the end of the list; `page=` | Until then, the setting for the number of runs goes up to 100 |
+| Jobs of reusable workflows grouped | Split job names on ` / `, with a combined status per group | Port the JetBrains grouping. As there, matrix jobs like `test (3.12)` aren't grouped by their values |
+| Log viewer: the log's own colors, search, next error, timestamps | In the *Log* tab, or a `webTabs` page in the editor area for more room | The largest item of this phase. `joblog.rs` drops ANSI codes and timestamps today |
 | Copy or save the full log | `clipboard`; `openidea.saveFile` from the web page | |
-| Hover details | Not available for tree items; the details pane has them | |
+| More details of a job: runner group, attempt, branch and commit | More fields in the jobs request | |
 
 ## Phase 3: act on runs (0.3)
 
-All are `viewItem.context` commands, confirmed with `host::confirm` when they can't be undone. The readme's
-“read-only” statement about `process:gh` changes with this phase.
+Most go in the right-click menus of the page's runs and jobs, confirmed with `host::confirm` when they can't be undone.
+The readme's “read-only” statement about `process:gh` changes with this phase.
 
 | Feature | How |
 |---|---|
@@ -89,6 +98,5 @@ A `webTabs` page with a section for each, all over `gh api`.
 
 ## Suggested order
 
-Phases 2 and 3 give the most: the log viewer, filters, re-run and dispatch are what people open the browser for. Phase 4
-is small and can go before the dispatch dialog. Publish 0.1 first if a listing and early feedback matter more than
-features.
+The rest of phase 2 and phase 3 give the most: the log viewer, re-run and dispatch are what people open the browser for.
+Phase 4 is small and can go before the dispatch dialog.
