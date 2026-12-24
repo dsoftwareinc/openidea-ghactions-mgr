@@ -3,6 +3,7 @@ name = "GitHub Actions Manager"
 version = "0.2.0"
 engines.openidea = "^1.25"
 description = "Watch GitHub Actions workflow runs, browse their jobs and steps, and read step-by-step logs, through the GitHub CLI (gh)."
+description-file = "docs/OVERVIEW.md"
 authors = ["Daniel Moran"]
 license = "BSD-3-Clause"
 categories = ["vcs", "tools"]

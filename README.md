@@ -46,6 +46,11 @@ What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) to build, try and publish the plugin.
 
+## Sponsor
+
+The plugin is free and open source. If it saves you time, please consider
+[becoming a sponsor](https://github.com/sponsors/cunla): it supports its development.
+
 ## License
 
 [BSD 3-Clause](LICENSE). `icons/checkmark.svg` is by JetBrains s.r.o., under the Apache License 2.0.
