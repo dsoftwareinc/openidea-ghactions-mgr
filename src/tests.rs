@@ -284,6 +284,10 @@ fn lists_runs() {
         (&failed["title"], &failed["icon"]),
         (&json!("Fix 1"), &json!("x"))
     );
+    assert_eq!(
+        (&failed["number"], &failed["workflow"], &failed["branch"]),
+        (&json!(1), &json!("Unit tests"), &json!("main"))
+    );
     let detail = failed["detail"].as_str().unwrap();
     assert!(
         detail.starts_with("Unit tests #1 · main · push · failed · 1m 0s · "),

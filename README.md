@@ -9,7 +9,8 @@ Watch your GitHub Actions workflow runs, browse their jobs and steps, and read t
 ## What it does
 
 - **Runs on the left, the selected run on the right** in the *GitHub Actions* tool window (<kbd>Ctrl+Alt+G</kbd>): its
-  jobs, artifacts and details, with status, branch, event, duration and age.
+  jobs, artifacts and details. A run has two lines, with its number, title, workflow and branch. Its tooltip adds the
+  status, event, duration and age.
 - **A tab per repository** when the project has several: every GitHub remote of every Git repository in it, with
   submodules last.
 - **Filters** by workflow, branch, actor, status and event. The list starts with the runs of the branch you are on, and

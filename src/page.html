@@ -17,6 +17,11 @@
   .row:hover { background: var(--openidea-bg-hover); }
   .row[aria-selected=true] { background: var(--openidea-bg-selected); }
   .row:focus-visible, button:focus-visible, summary:focus-visible { outline: 1px solid var(--openidea-focus-ring); outline-offset: -1px; }
+  .run { padding-top: 3px; padding-bottom: 3px; }
+  .run .lines { flex: 1; min-width: 0; line-height: 1.4; }
+  .run .lines > div { display: flex; gap: 12px; }
+  .run .workflow { flex: 1 1 auto; min-width: 0; }
+  .run .branch { flex: 0 1 auto; min-width: 0; max-width: 60%; }
   .twisty { flex: none; width: 16px; margin-right: -4px; text-align: center; color: var(--openidea-fg-muted); }
   .toggle { font: inherit; color: var(--openidea-fg-muted); background: none; border: 0; border-radius: 4px; padding: 2px 6px; white-space: nowrap; }
   .tabs .toggle { border: 0; padding: 2px 6px; }
@@ -110,6 +115,12 @@ function icon(name) {
 const label = (item) => [icon(item.icon), el("span", { className: "title", textContent: item.title, title: item.name ?? item.title }),
   el("span", { className: "detail", textContent: item.detail, title: item.detail })];
 
+/** A run in two lines: number and title, then workflow and branch. The rest is in the tooltip. */
+const runLines = (run) => [icon(run.icon), el("div", { className: "lines", title: `${run.title}\n${run.detail}` },
+  el("div", null, el("span", { className: "title", textContent: `#${run.number} ${run.title}` })),
+  el("div", null, el("span", { className: "detail workflow", textContent: run.workflow }),
+    el("span", { className: "detail branch", textContent: run.branch ?? "" })))];
+
 let state = null;
 let log = null;
 /** What is selected in each repository, to select it again when the plugin was restarted. */
@@ -129,7 +140,7 @@ function update(box, value, draw) {
   if (focused) $(`[data-key="${CSS.escape(focused)}"]`, box)?.focus({ preventScroll: true });
 }
 
-function list(box, items, current, choose) {
+function list(box, items, current, choose, lines = label) {
   update(box, [items, current], () => items.map((item, i) => {
     const row = el("div", {
       className: "row",
@@ -137,7 +148,8 @@ function list(box, items, current, choose) {
       data: { key: item.key },
       attrs: { role: "option", "aria-selected": String(item.id === current) },
       onclick: () => { row.focus({ preventScroll: true }); choose(item.id); },
-    }, ...label(item));
+    }, ...lines(item));
+    if (lines === runLines) row.classList.add("run");
     return row;
   }));
 }
@@ -355,7 +367,7 @@ function draw() {
   drawFilters();
   const listed = $("#runs .scroll");
   listed.classList.toggle("outdated", state.outdated);
-  if (state.runs.length) list(listed, state.runs, run?.id, selectRun);
+  if (state.runs.length) list(listed, state.runs, run?.id, selectRun, runLines);
   else update(listed, [message, state.outdated, same(compact(state.filter), {})], () => [
     el("div", { className: "message", textContent: message ?? "" }),
     !state.outdated && !same(compact(state.filter), {}) ? el("button", { className: "link all", textContent: "Show all runs", onclick: () => setFilter({}) }) : null,

@@ -990,6 +990,9 @@ fn run_row(run: &Run, now: Millis) -> Value {
         "id": run.id,
         "key": Key::Run(run.id).to_string(),
         "title": run.display_title,
+        "number": run.run_number,
+        "workflow": workflow,
+        "branch": run.head_branch,
         "icon": run.state().icon(),
         "detail": dotted([
             Some(format!("{workflow} #{}", run.run_number)),
