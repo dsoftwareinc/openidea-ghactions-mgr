@@ -6,6 +6,7 @@
 mod filter;
 mod gh;
 mod joblog;
+mod jobs;
 mod model;
 mod page;
 mod repos;
@@ -41,6 +42,8 @@ pub struct GhActions {
     projects: Vec<Repositories>,
     /// One per repository of a project. A session's timers are named after its place here, so none is ever removed.
     sessions: Vec<Session>,
+    /// Jobs are listed by status instead of creation time.
+    by_status: bool,
 }
 
 /// The repositories of a project.
@@ -59,6 +62,7 @@ impl Default for GhActions {
             spawner: Box::new(HostSpawner),
             projects: Vec::new(),
             sessions: Vec::new(),
+            by_status: false,
         }
     }
 }
@@ -410,6 +414,17 @@ impl GhActions {
                 session.select_job(id);
                 session.forget_page();
             }
+            page::Message::Group { key } => {
+                if let Some(Key::Group(run, path)) = Key::parse(&key) {
+                    session.select_group(run, path);
+                }
+            }
+            page::Message::Fold { key, open } => {
+                if let Some(Key::Group(run, path)) = Key::parse(&key) {
+                    session.fold(run, path, open);
+                }
+            }
+            page::Message::Sort { by_status } => self.by_status = by_status,
             page::Message::Open { key } => {
                 let key = Key::parse(&key).ok_or(Error::Invalid(key))?;
                 return self.open_on_github(ctx, Some(key));
@@ -436,7 +451,7 @@ impl GhActions {
 
     /// Sends the page what it shows. One that isn't loaded yet misses it, and asks when it is.
     fn post(&mut self, index: usize) {
-        let mut state = self.sessions[index].state(now());
+        let mut state = self.sessions[index].state(now(), self.by_status);
         state["repo"] = json!(self.sessions[index].repo().map(|r| &r.url));
         state["tabs"] = self.tab_rows(index);
         let log = self.sessions[index].take_log(now());

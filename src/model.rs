@@ -53,6 +53,7 @@ pub struct Job {
     pub name: String,
     pub status: Option<String>,
     pub conclusion: Option<String>,
+    pub created_at: Option<String>,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
     pub html_url: Option<String>,

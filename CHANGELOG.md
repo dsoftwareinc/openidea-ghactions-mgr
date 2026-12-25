@@ -1,5 +1,11 @@
 ## Unreleased
 
+### 🚀 Features
+
+- Jobs of reusable workflows are grouped, with a combined status. Groups with a failed or unfinished job start open.
+  Select a group to list its jobs
+- *Sort by status* puts running, waiting and failed jobs first
+
 ### 🧰 Maintenance
 
 - The plugin's page in the marketplace has an overview, with a link to sponsor its development

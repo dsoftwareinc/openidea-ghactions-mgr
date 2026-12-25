@@ -7,17 +7,20 @@ use serde_json::{Value, json};
 use crate::filter::{Choice, Field, Filter, Head, Query, Workflow};
 use crate::gh::{Action, Request, Running};
 use crate::joblog::JobLog;
+use crate::jobs::{self, Item, Row};
 use crate::model::{Annotation, Artifact, Job, Millis, Repo, Run, State, Step, ago};
 use crate::repos::{self, Found};
 
 /// Logs kept in memory, oldest dropped first.
 const MAX_LOG_BYTES: usize = 32 << 20;
 
-/// What the page names a thing by: `run:<run>`, `job:<run>:<job>`, `step:<run>:<job>:<number>` or
-/// `artifact:<run>:<artifact>`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the page names a thing by: `run:<run>`, `group:<run>:<path>`, `job:<run>:<job>`,
+/// `step:<run>:<job>:<number>` or `artifact:<run>:<artifact>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Key {
     Run(u64),
+    /// Jobs with the start of their names in common. The path may hold any character.
+    Group(u64, String),
     Job(u64, u64),
     Step(u64, u64, u32),
     Artifact(u64, u64),
@@ -25,6 +28,10 @@ pub enum Key {
 
 impl Key {
     pub fn parse(key: &str) -> Option<Self> {
+        if let Some(group) = key.strip_prefix("group:") {
+            let (run, path) = group.split_once(':')?;
+            return Some(Self::Group(run.parse().ok()?, path.to_owned()));
+        }
         let mut parts = key.split(':');
         let kind = parts.next()?;
         let ids: Vec<u64> = parts.map(|p| p.parse().ok()).collect::<Option<_>>()?;
@@ -42,6 +49,7 @@ impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Run(run) => write!(f, "run:{run}"),
+            Self::Group(run, path) => write!(f, "group:{run}:{path}"),
             Self::Job(run, job) => write!(f, "job:{run}:{job}"),
             Self::Step(run, job, step) => write!(f, "step:{run}:{job}:{step}"),
             Self::Artifact(run, artifact) => write!(f, "artifact:{run}:{artifact}"),
@@ -102,6 +110,10 @@ pub struct Session {
     /// The run and job selected in the page.
     run: Option<u64>,
     job: Option<u64>,
+    /// The path of the selected group of jobs, instead of a job.
+    group: Option<String>,
+    /// The groups that the user opened or folded, by run and path.
+    opened: BTreeMap<(u64, String), bool>,
     /// The job whose log the page has.
     log_sent: Option<u64>,
     pub queue: VecDeque<Request>,
@@ -141,6 +153,8 @@ impl Session {
             logs: VecDeque::new(),
             run: None,
             job: None,
+            group: None,
+            opened: BTreeMap::new(),
             log_sent: None,
             queue: VecDeque::new(),
             running: Vec::new(),
@@ -440,6 +454,7 @@ impl Session {
         let listed = |id: &u64| runs.iter().any(|r| r.id == *id);
         self.jobs.retain(|id, _| listed(id));
         self.artifacts.retain(|id, _| listed(id));
+        self.opened.retain(|(id, _), _| listed(id));
         self.run = self.run.filter(listed);
         self.runs = Some(runs);
         let known: Vec<u64> = self.known_jobs().map(|j| j.id).collect();
@@ -459,13 +474,34 @@ impl Session {
         if self.run != Some(run) {
             self.run = self.find_run(run).map(|r| r.id);
             self.job = None;
+            self.group = None;
         }
         self.need_of_run();
     }
 
+    /// Selects a job of the selected run, and opens the groups it is in.
     pub fn select_job(&mut self, job: u64) {
         self.job = Some(job);
+        self.group = None;
+        if let Some(run) = self.run
+            && let Some(job) = self.job(run, job)
+        {
+            for path in jobs::groups_of(&job.name) {
+                self.opened.insert((run, path), true);
+            }
+        }
         self.need_details();
+    }
+
+    pub fn select_group(&mut self, run: u64, path: String) {
+        if self.run == Some(run) {
+            self.job = None;
+            self.group = Some(path);
+        }
+    }
+
+    pub fn fold(&mut self, run: u64, path: String, open: bool) {
+        self.opened.insert((run, path), open);
     }
 
     /// The page is new, or has another job's log: it needs the log again.
@@ -477,6 +513,7 @@ impl Session {
     fn need_of_run(&mut self) {
         let Some(run) = self.run.and_then(|run| self.find_run(run)) else {
             self.job = None;
+            self.group = None;
             return;
         };
         let (id, updated_at) = (run.id, run.updated_at.clone());
@@ -573,7 +610,8 @@ impl Session {
             return Some(format!("{}/actions", self.repo.as_ref()?.url));
         };
         match key {
-            Key::Run(run) => Some(self.find_run(run)?.html_url.clone()),
+            // GitHub has no page for a group.
+            Key::Run(run) | Key::Group(run, _) => Some(self.find_run(run)?.html_url.clone()),
             Key::Job(run, job) => self.job(run, job)?.html_url.clone(),
             Key::Step(run, job, step) => Some(format!(
                 "{}#step:{step}:1",
@@ -590,7 +628,7 @@ impl Session {
     // --- what the page shows -----------------------------------------------------------
 
     /// Everything but the log.
-    pub fn state(&self, now: Millis) -> Value {
+    pub fn state(&self, now: Millis, by_status: bool) -> Value {
         let described = self.described();
         let message = match (&self.runs, &self.error) {
             (Some(runs), _) if !runs.is_empty() => None,
@@ -610,6 +648,11 @@ impl Session {
             .collect();
         let run = self.run.and_then(|id| self.find_run(id));
         let job = run.and_then(|run| self.job(run.id, self.job?));
+        let of_run = run.and_then(|run| self.jobs.get(&run.id));
+        let group = self.group.as_ref().and_then(|path| {
+            let jobs = of_run?.items.as_ref().ok()?;
+            Some((path, jobs::members(jobs, by_status, path)?))
+        });
         json!({
             "type": "state",
             "root": self.root,
@@ -622,7 +665,8 @@ impl Session {
                 "id": run.id,
                 "key": Key::Run(run.id).to_string(),
                 "title": run.display_title,
-                "jobs": section(self.jobs.get(&run.id).map(|j| &j.items), |_, job| job_row(run.id, job, now)),
+                "jobs": self.job_rows(run.id, now, by_status),
+                "byStatus": by_status,
                 "artifacts": section(self.artifacts.get(&run.id).map(|a| &a.items), |_, a| json!({
                     "id": a.id,
                     "key": Key::Artifact(run.id, a.id).to_string(),
@@ -632,6 +676,10 @@ impl Session {
                     "expired": a.expired,
                 })),
                 "info": run_info(run, now),
+            })),
+            "group": run.zip(group).map(|(run, (path, group))| json!({
+                "key": Key::Group(run.id, path.clone()).to_string(),
+                "jobs": group.iter().map(|(name, job)| job_row(run.id, name, job, now)).collect::<Vec<_>>(),
             })),
             "job": run.zip(job).map(|(run, job)| json!({
                 "id": job.id,
@@ -647,6 +695,21 @@ impl Session {
                 "info": job_info(job, now),
             })),
         })
+    }
+
+    /// The tree of a run's jobs, with those in folded groups marked: the page may have to select one of them again.
+    fn job_rows(&self, run: u64, now: Millis, by_status: bool) -> Value {
+        let jobs = match self.jobs.get(&run).map(|of| &of.items) {
+            Some(Ok(jobs)) => jobs,
+            Some(Err(e)) => return json!({"message": e}),
+            None => return json!({"message": "Loading…"}),
+        };
+        let opened = |path: &str| self.opened.get(&(run, path.to_owned())).copied();
+        let rows: Vec<_> = jobs::rows(jobs, by_status, opened)
+            .into_iter()
+            .map(|row| tree_row(run, row, now))
+            .collect();
+        json!({"items": rows})
     }
 
     /// Why there is no log to show, if there is none.
@@ -748,11 +811,34 @@ fn run_row(run: &Run, now: Millis) -> Value {
     })
 }
 
-fn job_row(run: u64, job: &Job, now: Millis) -> Value {
+fn tree_row(run: u64, row: Row, now: Millis) -> Value {
+    let mut shown = match row.item {
+        Item::Job(job) => job_row(run, row.title, job, now),
+        Item::Group {
+            path,
+            open,
+            summary,
+        } => json!({
+            "key": Key::Group(run, path.clone()).to_string(),
+            "title": row.title,
+            "name": path,
+            "icon": summary.state.icon(),
+            "detail": summary.detail,
+            "open": open,
+        }),
+    };
+    shown["depth"] = row.depth.into();
+    shown["hidden"] = row.hidden.into();
+    shown
+}
+
+/// A job, by its name in the group it is listed in.
+fn job_row(run: u64, title: &str, job: &Job, now: Millis) -> Value {
     json!({
         "id": job.id,
         "key": Key::Job(run, job.id).to_string(),
-        "title": job.name,
+        "title": title,
+        "name": job.name,
         "icon": job.state().icon(),
         "detail": dotted([shown_state(job.state()), job.duration(now)]),
     })

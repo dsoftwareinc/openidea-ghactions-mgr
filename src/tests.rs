@@ -127,6 +127,7 @@ impl Ide {
             spawner: Box::new(gh.clone()),
             projects: Vec::new(),
             sessions: Vec::new(),
+            by_status: false,
         };
         Self { mock, gh, plugin }
     }
@@ -480,6 +481,110 @@ fn a_job_that_is_gone_is_no_longer_selected() {
     let state = ide.state();
     assert_eq!(state["run"]["jobs"]["items"][0]["id"], 8);
     assert_eq!(state["job"], Value::Null);
+}
+
+/// Jobs 11 and 12 in the group `ci: build`, 13 in `ci: build / deploy`, and 14 in none.
+fn grouped_jobs() -> String {
+    let named = |id: u32, name: &str, conclusion: &str| {
+        job("completed", conclusion)
+            .replace("\"id\":7", &format!("\"id\":{id}"))
+            .replace("\"name\":\"test\"", &format!("\"name\":\"{name}\""))
+    };
+    named(11, "ci: build / unit", "failure")
+        + &named(12, "ci: build / lint", "success")
+        + &named(13, "ci: build / deploy / eu", "success")
+        + &named(14, "docs", "success")
+}
+
+/// The jobs and groups that the page lists. A group that is open ends in `-`, a folded one in `+`.
+fn listed(state: &Value) -> Vec<String> {
+    let items = state["run"]["jobs"]["items"].as_array().unwrap();
+    items
+        .iter()
+        .filter(|i| i["hidden"] == false)
+        .map(|i| {
+            let sign = match i["open"].as_bool() {
+                Some(true) => " -",
+                Some(false) => " +",
+                None => "",
+            };
+            i["key"].as_str().unwrap().to_owned() + sign
+        })
+        .collect()
+}
+
+#[test]
+fn groups_of_jobs_stay_as_the_user_left_them() {
+    let mut ide = Ide::loaded();
+    ide.gh.set("runs/1/jobs", Ok(grouped_jobs()));
+    ide.select(1, None);
+    let state = ide.state();
+    assert_eq!(
+        listed(&state),
+        [
+            "group:1:ci: build -",
+            "group:1:ci: build / deploy +",
+            "job:1:12",
+            "job:1:11",
+            "job:1:14",
+        ],
+        "only what failed is open"
+    );
+    let group = &state["run"]["jobs"]["items"][0];
+    assert_eq!(
+        (&group["icon"], &group["detail"]),
+        (&json!("x"), &json!("1 of 3 failed"))
+    );
+
+    ide.send(json!({"op": "fold", "key": "group:1:ci: build / deploy", "open": true}));
+    ide.send(json!({"op": "fold", "key": "group:1:ci: build", "open": false}));
+    ide.refresh();
+    assert_eq!(listed(&ide.state()), ["group:1:ci: build +", "job:1:14"]);
+
+    // Selecting a job shows where it is.
+    ide.select(1, Some(12));
+    let state = ide.state();
+    assert_eq!(listed(&state).len(), 6);
+    assert_eq!(state["job"]["title"], "ci: build / lint", "the full name");
+    assert_eq!(state["run"]["jobs"]["items"][3]["title"], "lint");
+}
+
+#[test]
+fn a_group_shows_its_jobs() {
+    let mut ide = Ide::loaded();
+    ide.gh.set("runs/1/jobs", Ok(grouped_jobs()));
+    ide.select(1, Some(12));
+    ide.send(json!({"op": "group", "key": "group:1:ci: build"}));
+    let state = ide.state();
+    assert_eq!(state["job"], Value::Null);
+    let jobs = state["group"]["jobs"].as_array().unwrap();
+    let titles: Vec<_> = jobs.iter().map(|j| &j["title"]).collect();
+    assert_eq!(titles, ["deploy / eu", "lint", "unit"]);
+    assert_eq!(jobs[2]["detail"], "failed · 9s");
+    ide.plugin
+        .run_command("open-on-github", &ide.mock.invocation(), None)
+        .unwrap();
+    ide.send(json!({"op": "open", "key": "group:1:ci: build"}));
+    let run = "https://github.com/o/r/actions/runs/1";
+    assert_eq!(ide.mock.opened_urls(), [run, run], "it has no page");
+
+    ide.refresh();
+    assert!(ide.state()["group"].is_object(), "a refresh keeps it");
+    ide.select(1, Some(14));
+    assert_eq!(ide.state()["group"], Value::Null);
+}
+
+#[test]
+fn jobs_are_sorted_by_status_on_request() {
+    let mut ide = Ide::loaded();
+    ide.gh.set("runs/1/jobs", Ok(grouped_jobs()));
+    ide.select(1, None);
+    ide.send(json!({"op": "sort", "by_status": true}));
+    let state = ide.state();
+    assert_eq!(state["run"]["byStatus"], true);
+    assert_eq!(listed(&state)[1], "job:1:11", "the failed one is first");
+    ide.send(json!({"op": "sort", "by_status": false}));
+    assert_eq!(listed(&ide.state())[2], "job:1:12");
 }
 
 #[test]

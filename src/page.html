@@ -17,6 +17,11 @@
   .row:hover { background: var(--openidea-bg-hover); }
   .row[aria-selected=true] { background: var(--openidea-bg-selected); }
   .row:focus-visible, button:focus-visible, summary:focus-visible { outline: 1px solid var(--openidea-focus-ring); outline-offset: -1px; }
+  .twisty { flex: none; width: 16px; margin-right: -4px; text-align: center; color: var(--openidea-fg-muted); }
+  .toggle { font: inherit; color: var(--openidea-fg-muted); background: none; border: 0; border-radius: 4px; padding: 2px 6px; white-space: nowrap; }
+  .tabs .toggle { border: 0; padding: 2px 6px; }
+  .toggle:hover { background: var(--openidea-bg-hover); }
+  .toggle[aria-pressed=true] { color: var(--openidea-fg); background: var(--openidea-bg-selected); }
   .title { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
   .detail { overflow: hidden; text-overflow: ellipsis; color: var(--openidea-fg-muted); flex: 0 3 auto; }
   .icon { flex: none; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; }
@@ -102,15 +107,15 @@ function icon(name) {
   return e;
 }
 
-const label = (item) => [icon(item.icon), el("span", { className: "title", textContent: item.title, title: item.title }),
+const label = (item) => [icon(item.icon), el("span", { className: "title", textContent: item.title, title: item.name ?? item.title }),
   el("span", { className: "detail", textContent: item.detail, title: item.detail })];
 
 let state = null;
 let log = null;
 /** What is selected in each repository, to select it again when the plugin was restarted. */
 const selections = {};
-const selection = () => (selections[state.repo] ??= { run: null, job: null });
-const tabs = { run: "jobs", job: "log" };
+const selection = () => (selections[state.repo] ??= { run: null, job: null, group: null });
+const tabs = { run: "jobs", job: "log", group: "members" };
 
 /** Draws into `box` when `value` isn't what it already shows, keeping the scroll position and focus. */
 function update(box, value, draw) {
@@ -137,18 +142,56 @@ function list(box, items, current, choose) {
   }));
 }
 
+/** The jobs and their groups. A group is opened by its triangle, a double-click, or the right arrow key. */
+function tree(box, items, current) {
+  const shown = items.filter((item) => !item.hidden);
+  // Without groups it is a plain list, without room for triangles.
+  const grouped = items.some((item) => item.open != null);
+  update(box, [shown, current], () => shown.map((item, i) => {
+    const isGroup = item.open != null;
+    const fold = () => post({ op: "fold", key: item.key, open: !item.open });
+    const row = el("div", {
+      className: "row",
+      tabIndex: item.key === current || (i === 0 && !shown.some((x) => x.key === current)) ? 0 : -1,
+      data: { key: item.key },
+      attrs: { role: "treeitem", "aria-level": item.depth + 1, "aria-selected": String(item.key === current), ...(isGroup && { "aria-expanded": String(item.open) }) },
+      // The first click of two draws the rows again, so there is no `dblclick` on one of them.
+      onclick: (e) => {
+        row.focus({ preventScroll: true });
+        if (!isGroup) selectJob(item.id);
+        else if (e.detail === 2) fold();
+        else selectGroup(item.key);
+      },
+    }, grouped ? el("span", {
+      className: "twisty",
+      textContent: isGroup ? (item.open ? "▾" : "▸") : "",
+      onclick: isGroup ? (e) => { e.stopPropagation(); fold(); } : null,
+    }) : null, ...label(item));
+    row.style.paddingLeft = `${8 + item.depth * 16}px`;
+    return row;
+  }));
+}
+
 /** Rows, or the message why there are none. */
 function section(box, value, empty, draw) {
   if (value.items?.length) draw(value.items);
   else update(box, value, () => [el("div", { className: "message", textContent: value.message ?? empty })]);
 }
 
-function tabStrip(kind, strip, names) {
-  update(strip, [names, tabs[kind]], () => names.map(([id, name, count]) => el("button", {
+/** `toggle`: a switch at the end of the strip, as `[name, whether it is on, what to do]`. */
+function tabStrip(kind, strip, names, toggle) {
+  update(strip, [kind, names, tabs[kind], toggle], () => [...names.map(([id, name, count]) => el("button", {
     data: { key: id },
     attrs: { role: "tab", "aria-selected": String(tabs[kind] === id) },
     onclick: () => { tabs[kind] = id; draw(); },
-  }, name, count ? el("span", { className: "count", textContent: count }) : null)));
+  }, name, count ? el("span", { className: "count", textContent: count }) : null)),
+    ...(toggle ? [el("span", { className: "spacer" }), el("button", {
+      className: "toggle",
+      textContent: toggle[0],
+      data: { key: "toggle" },
+      attrs: { "aria-pressed": String(toggle[1]) },
+      onclick: toggle[2],
+    })] : [])]);
   for (const pane of strip.parentElement.querySelectorAll(":scope > [data-tab]")) pane.hidden = pane.dataset.tab !== tabs[kind];
 }
 
@@ -159,10 +202,11 @@ const info = (box, rows) => update(box, rows, () => [
 $("#run").append(
   el("div", { className: "tabs", attrs: { role: "tablist" } }),
   el("div", { className: "stack", data: { tab: "jobs" } },
-    el("div", { id: "jobs", className: "pane" }, el("div", { className: "scroll", attrs: { role: "listbox", "aria-label": "Jobs" } })),
+    el("div", { id: "jobs", className: "pane" }, el("div", { className: "scroll", attrs: { role: "tree", "aria-label": "Jobs" } })),
     el("div", { className: "bar", data: { for: "jobs" } }),
     el("div", { id: "job", className: "pane" },
       el("div", { className: "tabs", attrs: { role: "tablist" } }),
+      el("div", { className: "scroll", data: { tab: "members" }, attrs: { role: "listbox", "aria-label": "Jobs of the group" } }),
       el("div", { id: "log", className: "scroll", data: { tab: "log" }, tabIndex: -1 }),
       el("div", { className: "scroll", data: { tab: "annotations" } }),
       el("div", { className: "scroll", data: { tab: "info" } }))),
@@ -289,7 +333,7 @@ $("#options").addEventListener("keydown", (e) => {
 
 function draw() {
   if (!state) return;
-  const { run, job, message } = state;
+  const { run, job, group, message } = state;
   const repos = $("#repos");
   repos.hidden = state.tabs.length < 2;
   update(repos, [state.tabs, state.repo], () => state.tabs.map((tab) => el("button", {
@@ -315,8 +359,8 @@ function draw() {
   ].filter(Boolean));
 
   const pane = $("#run");
-  pane.classList.toggle("split", !!job);
-  $("#job").hidden = $(".bar[data-for=jobs]").hidden = !job;
+  pane.classList.toggle("split", !!(job || group));
+  $("#job").hidden = $(".bar[data-for=jobs]").hidden = !job && !group;
   const strip = $(":scope > .tabs", pane);
   strip.hidden = !run;
   const jobs = $("#jobs .scroll");
@@ -326,14 +370,23 @@ function draw() {
     section(jobs, { message: state.runs.length ? "Select a workflow run to see its jobs." : "" });
     return;
   }
-  tabStrip("run", strip, [["jobs", "Jobs", run.jobs.items?.length], ["artifacts", "Artifacts", run.artifacts.items?.length], ["info", "Run"]]);
-  section(jobs, run.jobs, "No jobs", (items) => list(jobs, items, job?.id, selectJob));
+  const count = run.jobs.items?.filter((item) => item.id != null).length;
+  tabStrip("run", strip, [["jobs", "Jobs", count], ["artifacts", "Artifacts", run.artifacts.items?.length], ["info", "Run"]],
+    tabs.run === "jobs" && count > 1 ? ["Sort by status", run.byStatus, () => post({ op: "sort", by_status: !state.run.byStatus })] : null);
+  section(jobs, run.jobs, "No jobs", (items) => tree(jobs, items, (job ?? group)?.key));
   const artifacts = $(":scope > [data-tab=artifacts]", pane);
   section(artifacts, run.artifacts, "This run has no artifacts.", (items) => update(artifacts, items, () => items.map((a) =>
     el("div", { className: "row", data: { key: a.key } }, ...label(a), el("span", { className: "spacer" }),
       a.expired ? null : el("button", { className: "link", textContent: "Download", title: "Download with the browser", onclick: () => post({ op: "open", key: a.key }) })))));
   info($(":scope > [data-tab=info]", pane), run.info);
   if (job) drawJob(job);
+  else if (group) drawGroup(group);
+}
+
+function drawGroup(group) {
+  const pane = $("#job");
+  tabStrip("group", $(".tabs", pane), [["members", "Jobs", group.jobs.length]]);
+  list($("[data-tab=members]", pane), group.jobs, null, selectJob);
 }
 
 function drawJob(job) {
@@ -392,7 +445,7 @@ function logText(text) {
 function selectRun(id) {
   const selected = selection();
   if (selected.run === id && state.run) return;
-  Object.assign(selected, { run: id, job: null });
+  Object.assign(selected, { run: id, job: null, group: null });
   tabs.run = "jobs";
   post({ op: "run", id });
 }
@@ -400,8 +453,15 @@ function selectRun(id) {
 function selectJob(id) {
   const selected = selection();
   if (selected.job === id && state.job) return;
-  selected.job = id;
+  Object.assign(selected, { job: id, group: null });
   post({ op: "job", id });
+}
+
+function selectGroup(key) {
+  const selected = selection();
+  if (selected.group === key && state.group) return;
+  Object.assign(selected, { job: null, group: key });
+  post({ op: "group", key });
 }
 
 openidea.onMessage((text) => {
@@ -422,6 +482,7 @@ openidea.onMessage((text) => {
     // The plugin forgets everything when it was idle for long: tell it again, once what was selected is listed.
     if (!state.run && state.runs.some((r) => r.id === selected.run)) post({ op: "run", id: selected.run });
     else if (state.run && !state.job && state.run.jobs.items?.some((j) => j.id === selected.job)) post({ op: "job", id: selected.job });
+    else if (state.run && !state.group && state.run.jobs.items?.some((j) => j.key === selected.group)) post({ op: "group", key: selected.group });
   }
   draw();
 });
@@ -431,7 +492,14 @@ openidea.onThemeChange(() => {
 });
 
 document.addEventListener("keydown", (e) => {
-  const row = e.target.closest?.("[role=option]");
+  const row = e.target.closest?.("[role=option], [role=treeitem]");
+  // Opens and folds a group, as in the IDE's own trees.
+  const open = { ArrowRight: "true", ArrowLeft: "false" }[e.key];
+  if (row?.ariaExpanded && open && row.ariaExpanded !== open) {
+    e.preventDefault();
+    post({ op: "fold", key: row.dataset.key, open: open === "true" });
+    return;
+  }
   const move = { ArrowUp: "previousElementSibling", ArrowDown: "nextElementSibling" }[e.key];
   if (!row || !move) return;
   e.preventDefault();

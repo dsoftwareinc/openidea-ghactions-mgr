@@ -17,8 +17,8 @@ const RUN_FIELDS: &str = ".workflow_runs[] | {id, name, display_title, status, c
      head_sha, run_number, run_attempt, run_started_at, updated_at, html_url, actor: .actor.login}";
 const ARTIFACT_FIELDS: &str = ".artifacts[] | {id, name, size_in_bytes, expired, expires_at}";
 const ANNOTATION_FIELDS: &str = ".[] | {annotation_level, title, message, path, start_line}";
-const JOB_FIELDS: &str = ".jobs[] | {id, name, status, conclusion, started_at, completed_at, html_url, runner_name, \
-     labels, steps: [(.steps // [])[] | {number, name, status, conclusion, started_at, completed_at}]}";
+const JOB_FIELDS: &str = ".jobs[] | {id, name, status, conclusion, created_at, started_at, completed_at, html_url, \
+     runner_name, labels, steps: [(.steps // [])[] | {number, name, status, conclusion, started_at, completed_at}]}";
 
 const WORKFLOW_FIELDS: &str = ".workflows[] | {id, name}";
 

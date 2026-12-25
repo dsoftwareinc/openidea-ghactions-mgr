@@ -10,7 +10,7 @@ OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
 |---|---|---|
 | 0.1.0 | Released 2026-12-23 | Phase 1 |
 | 0.2.0 | Released 2026-12-23 | The first part of phase 2 |
-| Next | Unreleased, on `main` | Groundwork for phases 3 and 5, which nothing in the plugin uses yet, and an overview for the marketplace |
+| Next | Unreleased, on `main` | More of phase 2: jobs in groups. Groundwork for phases 3 and 5, which nothing in the plugin uses yet, and an overview for the marketplace |
 
 ## Differences that shape the plan
 
@@ -36,12 +36,17 @@ Released in 0.2.0:
 - The selected run's jobs, artifacts and details in tabs, and the selected job's log, annotations and details below them
 - The log as one list of steps that open and close, with errors in color and long lines wrapped
 
+Unreleased:
+
+- Jobs of reusable workflows grouped by the ` / ` in their names, with a combined status per group. As in the JetBrains
+  plugin, matrix jobs like `test (3.12)` aren't grouped by their values
+- Jobs sorted by status on request
+
 Still to do:
 
 | Feature | How | Notes |
 |---|---|---|
 | Older runs | A “Load more” item at the end of the list; `page=` | Until then, the setting for the number of runs goes up to 100 |
-| Jobs of reusable workflows grouped | Split job names on ` / `, with a combined status per group | Port the JetBrains grouping. As there, matrix jobs like `test (3.12)` aren't grouped by their values |
 | Log viewer: the log's own colors, search, next error, timestamps | In the *Log* tab, or a `webTabs` page in the editor area for more room | The largest item of this phase. `joblog.rs` drops ANSI codes and timestamps today |
 | Copy or save the full log | `clipboard`; `openidea.saveFile` from the web page | |
 | More details of a job: runner group, attempt, branch and commit | More fields in the jobs request | |

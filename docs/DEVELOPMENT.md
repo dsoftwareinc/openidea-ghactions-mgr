@@ -16,6 +16,7 @@ Rust on OpenIDEA's SDK. References: [plugin docs](https://openidea.sh/plugins),
 | `src/page.html`      | The page in the tool window. `src/page.rs` adds the icons and reads its messages          |
 | `icons/`             | From the JetBrains plugin; `cancelled`, `warning`, `error`, `info`, `artifact` are drawn here |
 | `src/gh.rs`          | `gh` requests, run in the background                                                      |
+| `src/jobs.rs`        | A run's jobs as a tree of groups                                                          |
 | `src/joblog.rs`      | Splits a job's log into steps (ported from `gh-actions-manager`)                          |
 | `src/model.rs`       | Runs, jobs, steps, times                                                                  |
 | `src/tests.rs`       | Drives the plugin like the IDE does, with a fake `gh`                                     |

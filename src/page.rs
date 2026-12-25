@@ -55,6 +55,19 @@ pub enum Message {
     Job {
         id: u64,
     },
+    /// Show the jobs of a group.
+    Group {
+        key: String,
+    },
+    /// Open or fold a group of jobs.
+    Fold {
+        key: String,
+        open: bool,
+    },
+    /// Order the jobs, of every run.
+    Sort {
+        by_status: bool,
+    },
     /// Open something on GitHub.
     Open {
         key: String,

@@ -14,6 +14,8 @@ Watch your GitHub Actions workflow runs, browse their jobs and steps, and read t
   submodules last.
 - **Filters** by workflow, branch, actor, status and event. The list starts with the runs of the branch you are on, and
   follows when you check out another one. Each repository keeps its last filter. A setting picks the first one.
+- **Jobs of reusable workflows in groups**, each with the combined status of its jobs. *Sort by status* puts running,
+  waiting and failed jobs first.
 - **Logs split by step**: select a job for its log, with the failed step open.
 - **Annotations** of a job, errors first. Click one to open the file at its line.
 - **Artifacts** of a run, with size and expiry. *Download* fetches one with your browser, signed in to GitHub.
