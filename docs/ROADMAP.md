@@ -6,6 +6,12 @@ OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
 
 **Now:** 0.2.0 is released and listed in OpenIDEA's marketplace. Phase 1 is done and phase 2 in part.
 
+| Version | State | What it has |
+|---|---|---|
+| 0.1.0 | Released 2026-12-23 | Phase 1 |
+| 0.2.0 | Released 2026-12-23 | The first part of phase 2 |
+| Next | Unreleased, on `main` | Groundwork for phases 3 and 5, which nothing in the plugin uses yet, and an overview for the marketplace |
+
 ## Differences that shape the plan
 
 - **No paid licences.** OpenIDEA's marketplace has no payment or licence mechanism, and its registry only lists plugins
@@ -16,14 +22,14 @@ OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
 - **A tab per repository** is part of that page: the IDE can't add tabs for what is found at run time.
 - **Dialogs** are either a chain of simple prompts or a web page from the package.
 
-## Phase 1: watch (done, 0.1.0)
+## Phase 1: watch (released, 0.1.0)
 
 Runs → jobs → steps tree, logs by step, failed step first, details of runs and jobs, automatic refresh while visible,
 open on GitHub, settings for the refresh interval and number of runs.
 
-## Phase 2: complete the viewer (in part, 0.2.0)
+## Phase 2: complete the viewer (released in part, 0.2.0)
 
-Done in 0.2.0:
+Released in 0.2.0:
 
 - A tab per repository
 - Filters by workflow, branch, actor, status and event, starting with the current branch
@@ -40,10 +46,15 @@ Still to do:
 | Copy or save the full log | `clipboard`; `openidea.saveFile` from the web page | |
 | More details of a job: runner group, attempt, branch and commit | More fields in the jobs request | |
 
-## Phase 3: act on runs (0.3)
+## Phase 3: act on runs (groundwork unreleased, 0.3)
 
 Most go in the right-click menus of the page's runs and jobs, confirmed with `host::confirm` when they can't be undone.
 The readme's “read-only” statement about `process:gh` changes with this phase.
+
+Unreleased: requests that change something on GitHub can be sent. They go ahead of the others and are never retried, the
+user is told how they went, and the runs are read again after them. No feature uses this yet.
+
+Still to do:
 
 | Feature | How |
 |---|---|
@@ -65,10 +76,14 @@ The readme's “read-only” statement about `process:gh` changes with this phas
 | Runs of a commit, from the Git log | The runs API's `head_sha` filter | Check first that the Git log menu takes plugin commands in the targeted API |
 | Pull request of a run | `pull_requests` of the run; `open_url` | Opening it in the IDE, and going from a pull request to its runs, have no plugin API |
 
-## Phase 5: workflow files (0.5)
+## Phase 5: workflow files (groundwork unreleased, 0.5)
 
 Editor `providers` for YAML files under `.github/workflows`. They have 50 ms to answer, so versions are looked up in the
 background and cached in `storage`.
+
+Unreleased: workflow and action files are recognized by their path. No feature uses this yet.
+
+Still to do:
 
 | Feature | How |
 |---|---|

@@ -1,3 +1,9 @@
+## Unreleased
+
+### 🧰 Maintenance
+
+- The plugin's page in the marketplace has an overview, with a link to sponsor its development
+
 ## v0.2.0
 
 ### 🚀 Features
