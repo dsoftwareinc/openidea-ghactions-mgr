@@ -10,6 +10,7 @@ mod model;
 mod page;
 mod repos;
 mod session;
+mod workflow_file;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
