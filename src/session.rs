@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use serde_json::{Value, json};
 
 use crate::filter::{Choice, Field, Filter, Head, Query, Workflow};
-use crate::gh::{Request, Running};
+use crate::gh::{Action, Request, Running};
 use crate::joblog::JobLog;
 use crate::model::{Annotation, Artifact, Job, Millis, Repo, Run, State, Step, ago};
 use crate::repos::{self, Found};
@@ -106,6 +106,11 @@ pub struct Session {
     log_sent: Option<u64>,
     pub queue: VecDeque<Request>,
     pub running: Vec<Running>,
+    /// Changes to send, ahead of the `queue`.
+    pub actions: VecDeque<Action>,
+    pub acting: Vec<Running<Action>>,
+    /// The runs that were changed, until they were looked at for the second time.
+    changed: Vec<u64>,
     /// When the timer that reads the answers fires, while one is set.
     pub poll_due: Option<Millis>,
     /// The view was drawn since the last automatic refresh, so someone may be looking at it.
@@ -139,6 +144,9 @@ impl Session {
             log_sent: None,
             queue: VecDeque::new(),
             running: Vec::new(),
+            actions: VecDeque::new(),
+            acting: Vec::new(),
+            changed: Vec::new(),
             poll_due: None,
             drawn: false,
             asleep: true,
@@ -181,7 +189,50 @@ impl Session {
     }
 
     pub fn busy(&self) -> bool {
-        !self.queue.is_empty() || !self.running.is_empty()
+        !self.queue.is_empty()
+            || !self.running.is_empty()
+            || !self.actions.is_empty()
+            || !self.acting.is_empty()
+    }
+
+    /// Queues a change. False if the same one is still under way.
+    pub fn act(&mut self, action: Action) -> bool {
+        let acting = self.acting.iter().map(|r| &r.request);
+        if self
+            .actions
+            .iter()
+            .chain(acting)
+            .any(|a| a.same_target(&action))
+        {
+            return false;
+        }
+        self.actions.push_back(action);
+        true
+    }
+
+    /// Something changed on GitHub: looks at the runs, and then at the jobs of the one that it was about.
+    pub fn changed(&mut self, run: Option<u64>) {
+        self.changed.extend(run);
+        self.look_at_changed();
+    }
+
+    /// The second look, as the first may have come too early.
+    pub fn look_again(&mut self) {
+        self.look_at_changed();
+        self.changed.clear();
+    }
+
+    fn look_at_changed(&mut self) {
+        for run in &self.changed {
+            if let Some(jobs) = self.jobs.get_mut(run) {
+                // Outdated, but shown until the new ones are there.
+                jobs.updated_at.clear();
+            }
+        }
+        // The answer asks for the selected run's jobs. What isn't on screen is loaded when it is drawn.
+        if !self.asleep {
+            self.request_runs();
+        }
     }
 
     /// Asks for something, unless it is already being asked for.

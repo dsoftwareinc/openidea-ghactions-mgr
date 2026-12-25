@@ -20,7 +20,7 @@ use openidea_plugin::{
 };
 
 use filter::{Filter, Head};
-use gh::{HostSpawner, Request, Running, Spawner, host_error};
+use gh::{Action, HostSpawner, Outcome, Request, Running, Spawner, host_error};
 use model::{Millis, Repo};
 use repos::Found;
 use serde_json::{Value, json};
@@ -30,6 +30,8 @@ const VIEW: &str = "runs";
 /// The shortest timer the IDE accepts.
 const POLL_MS: u32 = 250;
 const POLL_LOST_MS: Millis = 5_000;
+/// GitHub may answer with the old state right after a change (an assumption), so there is a second look.
+const AGAIN_MS: u32 = 3_000;
 /// The IDE lets a plugin keep 8 processes running.
 const MAX_PROCESSES: usize = 6;
 
@@ -194,8 +196,30 @@ impl GhActions {
 
     /// Starts the requests that are waiting, and a timer to read the answers.
     fn pump(&mut self, index: usize, project: &Project) {
-        let mut running: usize = self.sessions.iter().map(|s| s.running.len()).sum();
+        let mut running: usize = self
+            .sessions
+            .iter()
+            .map(|s| s.running.len() + s.acting.len())
+            .sum();
         let mut failed = false;
+        // Changes go first.
+        while running < MAX_PROCESSES
+            && let session = &mut self.sessions[index]
+            && let Some(repo) = session.repo().cloned()
+            && let Some(action) = session.actions.pop_front()
+        {
+            let stdin = action.stdin();
+            match self
+                .spawner
+                .spawn(&action.args(&repo), stdin.as_deref(), None, project)
+            {
+                Ok(proc) => {
+                    session.acting.push(Running::new(action, proc, now()));
+                    running += 1;
+                }
+                Err(e) => self.acted(index, &action, Outcome::Refused(host_error(&e))),
+            }
+        }
         while running < MAX_PROCESSES
             && let Some(request) = self.sessions[index].queue.pop_front()
         {
@@ -203,7 +227,7 @@ impl GhActions {
             let clone = session.clone_dir().filter(|_| request == Request::Repo);
             match self
                 .spawner
-                .spawn(&request.args(session.repo()), clone, project)
+                .spawn(&request.args(session.repo()), None, clone, project)
             {
                 Ok(proc) => {
                     session.running.push(Running::new(request, proc, now()));
@@ -233,6 +257,44 @@ impl GhActions {
         }
     }
 
+    /// Changes something on GitHub, unless the same change is still under way. Call it for what the user asked for,
+    /// after looking the item up again: it may have changed since it was drawn.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the first feature that changes something calls it"
+        )
+    )]
+    fn act(&mut self, index: usize, project: &Project, action: Action) {
+        let already = action.already.clone();
+        if self.sessions[index].act(action) {
+            self.pump(index, project);
+        } else {
+            host::notify(NotificationLevel::Info, "GitHub Actions", &already);
+        }
+    }
+
+    /// Tells how a change went, and looks at what it did. The caller pumps.
+    fn acted(&mut self, index: usize, action: &Action, outcome: Outcome) {
+        let (level, text) = match &outcome {
+            Outcome::Done => (NotificationLevel::Info, action.done.clone()),
+            Outcome::Refused(why) => (
+                NotificationLevel::Error,
+                format!("{}: {why}", action.refused),
+            ),
+            Outcome::Unknown => (
+                NotificationLevel::Warning,
+                format!("No answer from GitHub: check whether {}.", action.check),
+            ),
+        };
+        host::notify(level, "GitHub Actions", &text);
+        if !matches!(outcome, Outcome::Refused(_)) {
+            self.sessions[index].changed(action.run);
+            schedule(&format!("again:{index}"), AGAIN_MS);
+        }
+    }
+
     /// Reads the answers that came in.
     fn poll(&mut self, index: usize, project: &Project) {
         let session = &mut self.sessions[index];
@@ -245,6 +307,15 @@ impl GhActions {
                 Some(answer) => {
                     answered = true;
                     refreshed |= session.answer(running.request, answer);
+                }
+            }
+        }
+        for mut acting in std::mem::take(&mut session.acting) {
+            match acting.poll(now()) {
+                None => self.sessions[index].acting.push(acting),
+                Some(outcome) => {
+                    answered = true;
+                    self.acted(index, &acting.request, outcome);
                 }
             }
         }
@@ -446,6 +517,10 @@ impl Plugin for GhActions {
             match kind {
                 "poll" => self.poll(index, &project),
                 "refresh" => self.auto_refresh(index, &project),
+                "again" => {
+                    self.sessions[index].look_again();
+                    self.pump(index, &project);
+                }
                 _ => {}
             }
         }

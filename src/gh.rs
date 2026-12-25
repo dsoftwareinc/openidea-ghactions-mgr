@@ -3,6 +3,7 @@
 
 use openidea_plugin::Error;
 use openidea_plugin::host::{self, Child, Chunk, Command, ProcessOptions, Project};
+use serde_json::Value;
 
 use crate::filter::{Field, Query};
 use crate::model::{Millis, Repo};
@@ -114,16 +115,68 @@ impl Request {
     }
 }
 
+/// A request that changes something on GitHub, and what to tell the user about it. It is never tried again by itself.
+#[derive(Clone, Debug)]
+pub struct Action {
+    pub method: &'static str,
+    /// Without the `repos/OWNER/NAME/` before it.
+    pub path: String,
+    pub body: Option<Value>,
+    /// The run it changes, whose jobs are asked for again.
+    pub run: Option<u64>,
+    /// GitHub accepted it: `Re-running CI #123`.
+    pub done: String,
+    /// The same one is still under way: `Already re-running CI #123`.
+    pub already: String,
+    /// What GitHub's reason is put after: `Could not re-run CI #123`.
+    pub refused: String,
+    /// What to check when no answer came: `CI #123 was re-run`.
+    pub check: String,
+}
+
+impl Action {
+    pub fn same_target(&self, other: &Self) -> bool {
+        (self.method, &self.path, &self.body) == (other.method, &other.path, &other.body)
+    }
+
+    pub fn args(&self, repo: &Repo) -> Vec<String> {
+        let path = format!("repos/{}/{}", repo.name, self.path);
+        let mut args = ["api", "--hostname", repo.host(), "-X", self.method, &path]
+            .map(String::from)
+            .to_vec();
+        if self.body.is_some() {
+            args.extend(["--input", "-"].map(String::from));
+        }
+        args
+    }
+
+    /// The body goes through standard input: other users of the machine can read a process's arguments.
+    pub fn stdin(&self) -> Option<String> {
+        self.body.as_ref().map(Value::to_string)
+    }
+}
+
+/// How an [`Action`] went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// Nothing changed, and why.
+    Refused(String),
+    /// No answer came: it may have happened or not.
+    Unknown,
+}
+
 /// A process left running.
 pub trait Proc {
     fn poll(&mut self) -> Result<Chunk, Error>;
 }
 
 pub trait Spawner {
-    /// Starts `gh` in the project's folder, or for the clone in another one.
+    /// Starts `gh` in the project's folder, or for the clone in another one, with `stdin` as its whole input.
     fn spawn(
         &self,
         args: &[String],
+        stdin: Option<&str>,
         clone: Option<&str>,
         project: &Project,
     ) -> Result<Box<dyn Proc>, Error>;
@@ -142,6 +195,7 @@ impl Spawner for HostSpawner {
     fn spawn(
         &self,
         args: &[String],
+        stdin: Option<&str>,
         clone: Option<&str>,
         project: &Project,
     ) -> Result<Box<dyn Proc>, Error> {
@@ -156,21 +210,32 @@ impl Spawner for HostSpawner {
             .into_iter()
             .collect();
         let child = host::start_stream(&command, Some(project), Some(options))?;
+        if let Some(text) = stdin {
+            child.write(text)?;
+            child.close_stdin()?;
+        }
         Ok(Box::new(child))
     }
 }
 
-/// A request under way.
-pub struct Running {
-    pub request: Request,
+/// A request or an action under way.
+pub struct Running<T = Request> {
+    pub request: T,
     proc: Box<dyn Proc>,
     started: Millis,
     stdout: String,
     stderr: String,
 }
 
-impl Running {
-    pub fn new(request: Request, proc: Box<dyn Proc>, now: Millis) -> Self {
+/// How a process ended.
+enum End {
+    Exit { ok: bool },
+    TimedOut,
+    Lost(Error),
+}
+
+impl<T> Running<T> {
+    pub fn new(request: T, proc: Box<dyn Proc>, now: Millis) -> Self {
         Self {
             request,
             proc,
@@ -180,27 +245,76 @@ impl Running {
         }
     }
 
-    /// Reads what `gh` printed so far: its whole output, or why it failed, once it ended.
-    pub fn poll(&mut self, now: Millis) -> Option<Result<String, String>> {
+    /// Reads what `gh` printed so far. Only when there is nothing more to read does the time count: nothing is polled
+    /// while a prompt is open, so what ended long ago may look too slow.
+    fn read(&mut self, now: Millis) -> Option<End> {
         loop {
             let chunk = match self.proc.poll() {
                 Ok(chunk) => chunk,
-                Err(e) => return Some(Err(host_error(&e))),
+                Err(e) => return Some(End::Lost(e)),
             };
             let quiet = chunk.stdout.is_empty() && chunk.stderr.is_empty();
             self.stdout.push_str(&chunk.stdout);
             self.stderr.push_str(&chunk.stderr);
             match chunk.status {
-                Some(0) => return Some(Ok(std::mem::take(&mut self.stdout))),
-                Some(_) => return Some(Err(gh_error(&self.stderr))),
+                Some(status) => return Some(End::Exit { ok: status == 0 }),
                 None if !quiet => {}
-                None if now - self.started > TIMEOUT_MS => {
-                    return Some(Err("gh took too long to answer.".into()));
-                }
+                None if now - self.started > TIMEOUT_MS => return Some(End::TimedOut),
                 None => return None,
             }
         }
     }
+}
+
+impl Running<Request> {
+    /// The whole output of `gh`, or why it failed, once it ended.
+    pub fn poll(&mut self, now: Millis) -> Option<Result<String, String>> {
+        Some(match self.read(now)? {
+            End::Exit { ok: true } => Ok(std::mem::take(&mut self.stdout)),
+            End::Exit { ok: false } => Err(gh_error(&self.stderr)),
+            End::TimedOut => Err("gh took too long to answer.".into()),
+            End::Lost(e) => Err(host_error(&e)),
+        })
+    }
+}
+
+impl Running<Action> {
+    /// How it went, once `gh` ended.
+    pub fn poll(&mut self, now: Millis) -> Option<Outcome> {
+        Some(match self.read(now)? {
+            End::Exit { ok: true } => Outcome::Done,
+            End::Exit { ok: false } => failure(&self.stdout, &self.stderr),
+            End::TimedOut | End::Lost(_) => Outcome::Unknown,
+        })
+    }
+}
+
+/// Why an action failed: `gh` prints GitHub's answer on standard output, and `gh: MESSAGE (HTTP 403)` on standard error.
+fn failure(stdout: &str, stderr: &str) -> Outcome {
+    if let Some(known) = known_error(stderr) {
+        return Outcome::Refused(known);
+    }
+    // Written when the server's name isn't found, so nothing was sent.
+    if stderr.contains("error connecting to") {
+        return Outcome::Refused(gh_error(stderr));
+    }
+    let status = stderr
+        .rsplit_once("HTTP ")
+        .and_then(|(_, rest)| rest.get(..3)?.parse::<u16>().ok());
+    // A server that failed, or a gateway before it, doesn't say how far it came.
+    if !status.is_some_and(|s| (400..500).contains(&s)) {
+        return Outcome::Unknown;
+    }
+    let answer: Option<Value> = serde_json::from_str(stdout).ok();
+    let message = answer.as_ref().and_then(|a| a["message"].as_str());
+    Outcome::Refused(message.map_or_else(
+        || {
+            let text = stderr.trim().trim_start_matches("gh: ");
+            let text = text.rsplit_once(" (HTTP ").map_or(text, |(text, _)| text);
+            shortened(text)
+        },
+        shortened,
+    ))
 }
 
 /// Why the IDE didn't run `gh`, and what to do about it.
@@ -218,24 +332,32 @@ pub fn host_error(e: &Error) -> String {
 
 /// What `gh` printed when it failed, and what to do about it.
 fn gh_error(stderr: &str) -> String {
+    known_error(stderr).unwrap_or_else(|| match stderr.trim() {
+        "" => "gh failed without saying why.".into(),
+        message => shortened(message),
+    })
+}
+
+fn shortened(message: &str) -> String {
+    message.chars().take(500).collect()
+}
+
+/// A failure for which there is better advice than what `gh` printed.
+fn known_error(stderr: &str) -> Option<String> {
     let says = |s: &str| stderr.contains(s);
-    if says("gh auth login") || says("HTTP 401") {
-        "gh is not signed in to GitHub. Run “gh auth login” in a terminal, then refresh.".into()
+    let advice = if says("gh auth login") || says("HTTP 401") {
+        "gh is not signed in to GitHub. Run “gh auth login” in a terminal, then refresh."
     } else if says("no git remotes")
         || says("not a git repository")
         || says("none of the git remotes")
     {
-        "This project has no git remote on GitHub.".into()
+        "This project has no git remote on GitHub."
     } else if says("rate limit") {
-        "GitHub's API rate limit is reached. Try again later.".into()
+        "GitHub's API rate limit is reached. Try again later."
     } else {
-        let message = stderr.trim();
-        if message.is_empty() {
-            "gh failed without saying why.".into()
-        } else {
-            message.chars().take(500).collect()
-        }
-    }
+        return None;
+    };
+    Some(advice.into())
 }
 
 #[cfg(test)]
@@ -341,5 +463,79 @@ mod tests {
             "gh: Not Found (HTTP 404)"
         );
         assert!(host_error(&Error::Denied("process:gh".into())).contains("Settings › Plugins"));
+    }
+
+    #[test]
+    fn what_ended_during_a_prompt_did_not_take_too_long() {
+        // Nothing is read while a prompt is open, however long that takes.
+        let chunks = vec![chunk("a", "", None), chunk("b", "", Some(0))];
+        let mut running = Running::new(Request::Repo, Box::new(Chunks(chunks)), 0);
+        assert_eq!(running.poll(10 * TIMEOUT_MS), Some(Ok("ab".into())));
+    }
+
+    /// How a change went for which `gh` failed with this output.
+    fn failed(stdout: &str, stderr: &str) -> Outcome {
+        let action = Action {
+            method: "POST",
+            path: "actions/runs/1/cancel".into(),
+            body: None,
+            run: Some(1),
+            done: String::new(),
+            already: String::new(),
+            refused: String::new(),
+            check: String::new(),
+        };
+        let chunks = vec![chunk(stdout, stderr, Some(1))];
+        Running::new(action, Box::new(Chunks(chunks)), 0)
+            .poll(0)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_refusal_has_the_words_of_github() {
+        let refused = |m: &str| Outcome::Refused(m.into());
+        assert_eq!(
+            failed(
+                r#"{"message":"Cannot cancel a workflow run that is completed.","status":"409"}"#,
+                "gh: something shorter (HTTP 409)\n"
+            ),
+            refused("Cannot cancel a workflow run that is completed.")
+        );
+        assert_eq!(
+            failed("<html>", "gh: Not Found (HTTP 404)\n"),
+            refused("Not Found")
+        );
+        let signed_out = failed(r#"{"message":"Bad credentials"}"#, "gh: Bad (HTTP 401)");
+        assert!(matches!(signed_out, Outcome::Refused(m) if m.contains("gh auth login")));
+        assert!(
+            matches!(
+                failed(
+                    "",
+                    "error connecting to api.github.com\ncheck your internet connection"
+                ),
+                Outcome::Refused(_)
+            ),
+            "it was never sent"
+        );
+    }
+
+    #[test]
+    fn without_an_answer_a_change_may_have_happened() {
+        assert_eq!(failed("", "unexpected EOF"), Outcome::Unknown);
+        assert_eq!(failed("", "gh: HTTP 502"), Outcome::Unknown);
+        assert_eq!(failed("", "gh: Server Error (HTTP 502)"), Outcome::Unknown);
+        let action = Action {
+            method: "DELETE",
+            path: String::new(),
+            body: None,
+            run: None,
+            done: String::new(),
+            already: String::new(),
+            refused: String::new(),
+            check: String::new(),
+        };
+        let mut stuck = Running::new(action, Box::new(Chunks(vec![])), 0);
+        assert_eq!(stuck.poll(TIMEOUT_MS), None);
+        assert_eq!(stuck.poll(TIMEOUT_MS + 1), Some(Outcome::Unknown));
     }
 }

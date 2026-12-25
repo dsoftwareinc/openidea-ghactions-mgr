@@ -9,7 +9,7 @@ use openidea_plugin::mock::MockHost;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::gh::Proc;
+use crate::gh::{Action, Proc};
 
 type Answer = Result<String, String>;
 
@@ -52,11 +52,13 @@ impl Spawner for FakeGh {
     fn spawn(
         &self,
         args: &[String],
+        stdin: Option<&str>,
         clone: Option<&str>,
         _: &Project,
     ) -> Result<Box<dyn Proc>, Error> {
         let clone = clone.map(|dir| format!("in {dir}: ")).unwrap_or_default();
-        let args = clone + &args.join(" ");
+        let stdin = stdin.map(|text| format!(" < {text}")).unwrap_or_default();
+        let args = clone + &args.join(" ") + &stdin;
         let answer = self
             .answers
             .borrow()
@@ -209,6 +211,18 @@ impl Ide {
                 self.fire(timer);
             }
         }
+    }
+
+    /// The user changes something on GitHub.
+    fn act(&mut self, action: Action) {
+        let (index, project) = self.plugin.session(&self.mock.invocation()).unwrap();
+        self.plugin.act(index, &project, action);
+    }
+
+    /// The notifications so far.
+    fn said(&self) -> Vec<(NotificationLevel, String)> {
+        let all = self.mock.notifications();
+        all.into_iter().map(|n| (n.level, n.body)).collect()
     }
 
     fn loaded() -> Self {
@@ -958,6 +972,151 @@ fn offers_what_the_repository_has() {
     assert!(ide.gh.calls().is_empty(), "an empty answer is an answer");
 }
 
+/// Runs CI #1 again.
+fn rerun(debug: bool) -> Action {
+    Action {
+        method: "POST",
+        path: "actions/runs/1/rerun".into(),
+        body: debug.then(|| json!({"enable_debug_logging": true})),
+        run: Some(1),
+        done: "Re-running CI #1".into(),
+        already: "Already re-running CI #1".into(),
+        refused: "Could not re-run CI #1".into(),
+        check: "CI #1 was re-run".into(),
+    }
+}
+
+const RERUN: &str = "api --hostname github.com -X POST repos/o/r/actions/runs/1/rerun";
+
+/// Whether the runs and the jobs of run 1 were asked for, and nothing else.
+fn reloaded(calls: &[String]) -> bool {
+    let has = |part| calls.iter().any(|c| c.contains(part));
+    calls.len() == 2 && has("actions/runs?") && has("runs/1/jobs")
+}
+
+#[test]
+fn a_change_is_sent_reported_and_looked_at_twice() {
+    let mut ide = Ide::loaded();
+    ide.select(1, None);
+    ide.gh.calls();
+    ide.gh.set("runs/1/rerun", Ok(String::new()));
+    ide.act(rerun(true));
+    assert_eq!(
+        ide.gh.calls(),
+        [format!(
+            r#"{RERUN} --input - < {{"enable_debug_logging":true}}"#
+        )]
+    );
+    assert!(ide.said().is_empty(), "GitHub didn't answer yet");
+    ide.settle();
+    assert_eq!(
+        ide.said(),
+        [(NotificationLevel::Info, "Re-running CI #1".into())]
+    );
+    let calls = ide.gh.calls();
+    assert!(reloaded(&calls), "{calls:?}");
+    assert_eq!(ide.state()["run"]["id"], 1, "it stays selected");
+
+    // GitHub may have answered with the old state.
+    assert_eq!(ide.mock.timers()["again:0"], 3_000);
+    ide.fire("again:0");
+    ide.settle();
+    let calls = ide.gh.calls();
+    assert!(reloaded(&calls), "{calls:?}");
+    assert!(!ide.mock.timers().contains_key("again:0"));
+}
+
+#[test]
+fn a_change_without_a_body_has_no_input() {
+    let mut ide = Ide::loaded();
+    ide.act(rerun(false));
+    assert_eq!(ide.gh.calls(), [RERUN]);
+}
+
+#[test]
+fn a_refused_change_says_why() {
+    let mut ide = Ide::loaded();
+    ide.gh.set(
+        "runs/1/rerun",
+        Err("gh: Must have admin rights to Repository. (HTTP 403)\n".into()),
+    );
+    ide.act(rerun(false));
+    ide.settle();
+    let why = "Could not re-run CI #1: Must have admin rights to Repository.";
+    assert_eq!(ide.said(), [(NotificationLevel::Error, why.into())]);
+    assert_eq!(ide.gh.calls().len(), 1, "nothing changed, and no retry");
+    assert!(!ide.mock.timers().contains_key("again:0"));
+}
+
+#[test]
+fn a_change_without_an_answer_may_have_happened() {
+    let mut ide = Ide::loaded();
+    ide.select(1, None);
+    ide.gh.calls();
+    ide.gh.set("runs/1/rerun", Err("unexpected EOF".into()));
+    ide.act(rerun(false));
+    ide.settle();
+    let check = "No answer from GitHub: check whether CI #1 was re-run.";
+    assert_eq!(ide.said(), [(NotificationLevel::Warning, check.into())]);
+    let calls = ide.gh.calls();
+    assert_eq!(calls[0], RERUN);
+    assert!(reloaded(&calls[1..]), "{calls:?}");
+    assert!(ide.mock.timers().contains_key("again:0"));
+}
+
+#[test]
+fn the_same_change_is_not_sent_twice_at_once() {
+    let mut ide = Ide::loaded();
+    ide.act(rerun(false));
+    ide.act(rerun(false));
+    assert_eq!(ide.gh.calls().len(), 1);
+    assert_eq!(
+        ide.said(),
+        [(NotificationLevel::Info, "Already re-running CI #1".into())]
+    );
+    ide.act(rerun(true));
+    assert_eq!(ide.gh.calls().len(), 1, "with debug logging is another one");
+}
+
+#[test]
+fn a_change_goes_ahead_of_what_waits_to_be_read() {
+    let mut ide = Ide::loaded();
+    ide.gh.answers.borrow_mut().clear();
+    for run in [1, 2] {
+        ide.send(json!({"op": "run", "id": run}));
+    }
+    for field in ["workflow", "branch", "actor"] {
+        ide.send(json!({"op": "values", "field": field}));
+    }
+    assert_eq!(ide.gh.calls().len(), MAX_PROCESSES);
+    assert_eq!(ide.plugin.sessions[0].queue.len(), 1);
+    ide.act(rerun(false));
+    assert!(ide.gh.calls().is_empty(), "the limit is for changes too");
+    ide.plugin.sessions[0].running.pop();
+    ide.draw();
+    assert_eq!(ide.gh.calls(), [RERUN]);
+}
+
+#[test]
+fn a_change_in_a_hidden_window_is_looked_at_when_it_is_drawn() {
+    let mut ide = Ide::loaded();
+    ide.select(1, None);
+    ide.draw();
+    ide.fire("refresh:0");
+    ide.settle();
+    ide.fire("refresh:0");
+    ide.gh.calls();
+    ide.gh.set("runs/1/rerun", Ok(String::new()));
+    ide.act(rerun(false));
+    ide.settle();
+    ide.fire("again:0");
+    assert_eq!(ide.gh.calls(), [RERUN]);
+    ide.draw();
+    ide.settle();
+    let calls = ide.gh.calls();
+    assert!(reloaded(&calls), "{calls:?}");
+}
+
 /// The real `gh`, on the repository in `GHA_TEST_REPO_DIR`: `cargo test -- --ignored`.
 #[test]
 #[ignore = "needs gh, signed in, and the network"]
@@ -967,6 +1126,7 @@ fn live() {
         fn spawn(
             &self,
             args: &[String],
+            _: Option<&str>,
             _: Option<&str>,
             _: &Project,
         ) -> Result<Box<dyn Proc>, Error> {
