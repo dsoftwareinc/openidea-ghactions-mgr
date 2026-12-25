@@ -6,6 +6,8 @@ Watch your GitHub Actions workflow runs, browse their jobs and steps, and read t
 [OpenIDEA](https://openidea.sh). The sibling of
 [GitHub Actions Manager for JetBrains IDEs](https://github.com/dsoftwareinc/ghactions-manager).
 
+![Select a failed run, sort its jobs by status, and read the failed step's log, annotations and details](docs/images/jobs-and-logs.gif)
+
 ## What it does
 
 - **Runs on the left, the selected run on the right** in the *GitHub Actions* tool window (<kbd>Ctrl+Alt+G</kbd>): its
@@ -28,6 +30,26 @@ Watch your GitHub Actions workflow runs, browse their jobs and steps, and read t
 - **GitHub Enterprise Server** works when `gh` is signed in to it.
 
 What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## See it in action
+
+### Filter the runs
+
+Pick a workflow, then only its failed runs.
+
+![Search the workflow filter for "plan", pick a workflow, then set the status filter to Failure](docs/images/filters.gif)
+
+### Read a log in the editor area
+
+Double-click a job, jump to its error, unfold a group, turn on timestamps, and search.
+
+![Open a job's log in the editor area, go to the next error, unfold a group, show timestamps and find text](docs/images/log-viewer.gif)
+
+### Switch repositories, and look at a run's artifacts
+
+Each repository of the project has a tab. A run lists its artifacts and details next to its jobs.
+
+![Switch to another repository's tab, select a run, and open its artifacts and details](docs/images/repositories-and-artifacts.gif)
 
 ## Requirements
 
