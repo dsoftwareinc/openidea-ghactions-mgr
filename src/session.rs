@@ -10,6 +10,7 @@ use crate::joblog::JobLog;
 use crate::jobs::{self, Item, Row};
 use crate::model::{Annotation, Artifact, Job, Millis, Repo, Run, State, Step, ago};
 use crate::repos::{self, Found};
+use crate::viewer::Preferences;
 
 /// Logs kept in memory, oldest dropped first.
 const MAX_LOG_BYTES: usize = 32 << 20;
@@ -81,6 +82,23 @@ fn is_current<T>(all: &BTreeMap<u64, OfRun<T>>, run: &Run) -> bool {
         .is_some_and(|of| run.completed() && of.updated_at == run.updated_at)
 }
 
+/// A job with a log viewer. It stays when its run is no longer listed.
+struct Viewed {
+    job: Option<Job>,
+    /// Why the job could not be loaded.
+    error: Option<String>,
+    /// The page is to be told about the job.
+    news: bool,
+}
+
+/// What to tell the log viewer of a job.
+pub struct News {
+    pub job: u64,
+    /// The job's state and name, once they are known.
+    pub about: Option<(State, String)>,
+    pub message: Value,
+}
+
 pub struct Session {
     /// The project's folder.
     pub root: String,
@@ -107,6 +125,7 @@ pub struct Session {
     /// By job.
     annotations: BTreeMap<u64, Result<Vec<Annotation>, String>>,
     logs: VecDeque<(u64, Result<JobLog, String>)>,
+    viewed: BTreeMap<u64, Viewed>,
     /// The run and job selected in the page.
     run: Option<u64>,
     job: Option<u64>,
@@ -151,6 +170,7 @@ impl Session {
             artifacts: BTreeMap::new(),
             annotations: BTreeMap::new(),
             logs: VecDeque::new(),
+            viewed: BTreeMap::new(),
             run: None,
             job: None,
             group: None,
@@ -268,6 +288,9 @@ impl Session {
             self.annotations.retain(|_, a| a.is_ok());
             self.logs.retain(|(_, log)| log.is_ok());
             self.values.clear();
+            for job in self.viewed.keys().copied().collect::<Vec<_>>() {
+                self.need_viewed(job);
+            }
         }
         match self.repo {
             Some(_) => self.request_runs(),
@@ -371,7 +394,7 @@ impl Session {
     }
 
     /// Takes the answer to a request. True when automatic refresh should count from now.
-    pub fn answer(&mut self, request: Request, answer: Result<String, String>) -> bool {
+    pub fn answer(&mut self, request: Request, answer: Result<String, String>, cut: bool) -> bool {
         match request {
             Request::Repo => {
                 match answer.and_then(|a| serde_json::from_str(&a).map_err(unexpected)) {
@@ -418,7 +441,12 @@ impl Session {
                 false
             }
             Request::Jobs { run, updated_at } => {
-                let jobs = answer.and_then(|a| lines(&a));
+                let jobs = answer.and_then(|a| lines::<Job>(&a));
+                for job in jobs.iter().flatten() {
+                    if self.viewed.contains_key(&job.id) {
+                        self.set_viewed(job.clone());
+                    }
+                }
                 store(&mut self.jobs, run, updated_at, jobs);
                 if self.run == Some(run) {
                     self.need_details();
@@ -439,10 +467,25 @@ impl Session {
                 false
             }
             Request::Log { job } => {
-                if let Some(of) = self.find_job(job) {
-                    let log = answer.map(|raw| JobLog::parse(&raw, of));
+                if let Some(of) = self.finished_job(job) {
+                    let log = answer.map(|raw| JobLog::parse(raw, of, cut));
                     self.logs.push_back((job, log));
                     self.trim_logs();
+                }
+                if let Some(viewed) = self.viewed.get_mut(&job) {
+                    viewed.news = true;
+                }
+                false
+            }
+            Request::Job { job } => {
+                match answer.and_then(|a| serde_json::from_str(&a).map_err(unexpected)) {
+                    Ok(job) => self.set_viewed(job),
+                    Err(e) => {
+                        if let Some(viewed) = self.viewed.get_mut(&job) {
+                            viewed.error = Some(e);
+                            viewed.news = true;
+                        }
+                    }
                 }
                 false
             }
@@ -468,6 +511,11 @@ impl Session {
         while total > MAX_LOG_BYTES && self.logs.len() > 1 {
             total -= self.logs.pop_front().map_or(0, |(_, l)| size(&l));
         }
+    }
+
+    #[cfg(test)]
+    pub fn forget_logs(&mut self) {
+        self.logs.clear();
     }
 
     pub fn select_run(&mut self, run: u64) {
@@ -568,11 +616,14 @@ impl Session {
             .flatten()
     }
 
-    fn find_job(&self, id: u64) -> Option<&Job> {
-        self.known_jobs().find(|j| j.id == id)
+    /// A listed job, or one with a log viewer.
+    fn finished_job(&self, id: u64) -> Option<&Job> {
+        self.known_jobs()
+            .chain(self.viewed.values().filter_map(|v| v.job.as_ref()))
+            .find(|j| j.id == id && j.completed())
     }
 
-    fn job(&self, run: u64, id: u64) -> Option<&Job> {
+    pub fn job(&self, run: u64, id: u64) -> Option<&Job> {
         let jobs = self.jobs.get(&run)?.items.as_ref().ok()?;
         jobs.iter().find(|j| j.id == id)
     }
@@ -623,6 +674,146 @@ impl Session {
                 self.find_run(run)?.html_url
             )),
         }
+    }
+
+    // --- log viewers ---------------------------------------------------------------
+
+    /// Tells the log viewer of a job about it, and loads what is missing.
+    pub fn view(&mut self, id: u64) {
+        let known = self.known_jobs().find(|j| j.id == id).cloned();
+        let viewed = self.viewed.entry(id).or_insert(Viewed {
+            job: known,
+            error: None,
+            news: true,
+        });
+        viewed.news = true;
+        self.need_viewed(id);
+    }
+
+    /// The log viewer was closed.
+    pub fn close(&mut self, job: u64) {
+        self.viewed.remove(&job);
+    }
+
+    /// Looks whether a job is done.
+    pub fn look(&mut self, job: u64) {
+        self.view(job);
+        if !self.viewed_job(job).is_some_and(Job::completed) {
+            self.request(Request::Job { job });
+        }
+    }
+
+    /// Loads what failed to.
+    pub fn view_again(&mut self, job: u64) {
+        self.logs.retain(|(id, log)| *id != job || log.is_ok());
+        if let Some(viewed) = self.viewed.get_mut(&job) {
+            viewed.error = None;
+        }
+        self.view(job);
+    }
+
+    fn set_viewed(&mut self, job: Job) {
+        let id = job.id;
+        let Some(viewed) = self.viewed.get_mut(&id) else {
+            return;
+        };
+        // A job that is done stays so: this is an older answer.
+        if !viewed.job.as_ref().is_some_and(Job::completed) {
+            viewed.job = Some(job);
+        }
+        viewed.error = None;
+        viewed.news = true;
+        self.need_viewed(id);
+    }
+
+    fn need_viewed(&mut self, id: u64) {
+        let Some(viewed) = self.viewed.get(&id) else {
+            return;
+        };
+        match &viewed.job {
+            None if viewed.error.is_none() => self.request(Request::Job { job: id }),
+            Some(job) if job.completed() && self.log(id).is_none() => {
+                self.request(Request::Log { job: id });
+            }
+            _ => {}
+        }
+    }
+
+    fn viewed_job(&self, id: u64) -> Option<&Job> {
+        self.viewed.get(&id)?.job.as_ref()
+    }
+
+    /// The log of a job with a log viewer. One that was dropped is loaded again, and then the page asks again.
+    pub fn viewed_log(&mut self, id: u64) -> Option<&JobLog> {
+        if !self.viewed.contains_key(&id) || self.log(id).is_none() {
+            self.view(id);
+        }
+        self.log(id)?.as_ref().ok()
+    }
+
+    pub fn viewed_url(&self, id: u64, step: Option<u32>) -> Option<String> {
+        let url = self.viewed_job(id)?.html_url.as_ref()?;
+        Some(step.map_or_else(|| url.clone(), |n| format!("{url}#step:{n}:1")))
+    }
+
+    /// What to tell the log viewers.
+    pub fn take_news(&mut self, now: Millis, preferences: Preferences) -> Vec<News> {
+        let ids: Vec<u64> = self
+            .viewed
+            .iter_mut()
+            .filter_map(|(id, viewed)| std::mem::take(&mut viewed.news).then_some(*id))
+            .collect();
+        ids.into_iter()
+            .map(|id| News {
+                job: id,
+                about: self.viewed_job(id).map(|j| (j.state(), j.name.clone())),
+                message: self.viewed_state(id, now, preferences),
+            })
+            .collect()
+    }
+
+    fn viewed_state(&self, id: u64, now: Millis, preferences: Preferences) -> Value {
+        let error = self.viewed.get(&id).and_then(|v| v.error.as_ref());
+        let Some(job) = self.viewed_job(id) else {
+            return json!({
+                "type": "job",
+                "message": error.map_or("Loading the job…", |e| e),
+                "loading": error.is_none(),
+                "failed": error.is_some(),
+                "preferences": preferences,
+                "steps": [],
+            });
+        };
+        let log = self.log(id).and_then(|log| log.as_ref().ok());
+        let steps: Vec<_> = match log {
+            Some(log) => log
+                .steps
+                .iter()
+                .map(|s| {
+                    let mut row = step_row(&s.step, now);
+                    row["errors"] = s.errors.into();
+                    row["empty"] = s.is_empty().into();
+                    row
+                })
+                .collect(),
+            None => job.steps.iter().map(|s| step_row(s, now)).collect(),
+        };
+        json!({
+            "type": "job",
+            "id": job.id,
+            "title": job.name,
+            "icon": job.state().icon(),
+            "detail": dotted([shown_state(job.state()), job.duration(now)]),
+            "completed": job.completed(),
+            // An older state is shown until it could be loaded again.
+            "message": self.log_message(job),
+            "loading": job.completed() && self.log(id).is_none(),
+            "failed": self.log(id).is_some_and(Result::is_err),
+            "loaded": log.is_some_and(|log| !log.is_empty()),
+            "cut": log.is_some_and(|log| log.cut),
+            "preferences": preferences,
+            "steps": steps,
+        })
     }
 
     // --- what the page shows -----------------------------------------------------------
@@ -721,7 +912,7 @@ impl Session {
                 Some("GitHub has no log for this job: it never ran, or its log expired.")
             }
             Some(Err(e)) => Some(e),
-            Some(Ok(log)) if log.bytes() == 0 => Some("Nothing was logged."),
+            Some(Ok(log)) if log.is_empty() => Some("Nothing was logged."),
             Some(Ok(_)) => None,
         }
     }

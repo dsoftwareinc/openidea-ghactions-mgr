@@ -68,6 +68,10 @@ pub enum Message {
     Sort {
         by_status: bool,
     },
+    /// Open the log viewer on a job or step.
+    View {
+        key: String,
+    },
     /// Open something on GitHub.
     Open {
         key: String,
@@ -84,19 +88,17 @@ impl Message {
     }
 }
 
+/// The pictures by name, without what may come before them: comments and a document type.
+pub fn icons() -> serde_json::Value {
+    ICONS
+        .iter()
+        .map(|(name, svg)| (name.to_string(), &svg[svg.find("<svg").unwrap_or(0)..]))
+        .collect()
+}
+
 /// The page for the project at `root`: it ignores what is sent for another one.
 pub fn html(root: &str) -> String {
-    let icons: serde_json::Map<_, _> = ICONS
-        .iter()
-        // Without what may come before the picture: comments and a document type.
-        .map(|(name, svg)| {
-            (
-                name.to_string(),
-                svg[svg.find("<svg").unwrap_or(0)..].into(),
-            )
-        })
-        .collect();
-    let data = serde_json::json!({"root": root, "icons": icons});
+    let data = serde_json::json!({"root": root, "icons": icons()});
     HTML.replace("\"{{DATA}}\"", &data.to_string().replace('<', "\\u003c"))
 }
 

@@ -15,14 +15,15 @@ activation = ["on-view:runs"]
 
 [capabilities]
 required = ["process:gh", "project.read"]
-optional = ["vcs.read", "events", "storage"]
+optional = ["vcs.read", "events", "storage", "clipboard"]
 
 [capabilities.reasons]
 "process:gh" = "Reads workflow runs, jobs and logs from GitHub with your existing gh sign-in."
 "project.read" = "Finds the project's folder, so gh can tell which repository it belongs to, and opens the files that annotations are about."
 "vcs.read" = "Finds the project's Git repositories and their remotes, for a tab per repository, and the branch that is checked out, to list its runs."
 "events" = "Notices a checkout, and a new clone or remote."
-"storage" = "Remembers the repository you looked at last, and each repository's filter."
+"storage" = "Remembers the repository you looked at last, each repository's filter, and how you like to read logs."
+"clipboard" = "Copies a log, or a step of it, when you click Copy in the log viewer."
 
 [contributes.settings]
 schema = "settings.schema.json"
@@ -32,6 +33,12 @@ id = "runs"
 title = "GitHub Actions"
 icon = "icons/toolwindow.svg"
 location = "bottom"
+
+[[contributes.webTabs]]
+id = "log"
+title = "Job Log"
+icon = "icons/toolwindow.svg"
+web = "web/log.html"
 
 [[contributes.commands]]
 id = "show"

@@ -17,7 +17,7 @@ const RUN_FIELDS: &str = ".workflow_runs[] | {id, name, display_title, status, c
      head_sha, run_number, run_attempt, run_started_at, updated_at, html_url, actor: .actor.login}";
 const ARTIFACT_FIELDS: &str = ".artifacts[] | {id, name, size_in_bytes, expired, expires_at}";
 const ANNOTATION_FIELDS: &str = ".[] | {annotation_level, title, message, path, start_line}";
-const JOB_FIELDS: &str = ".jobs[] | {id, name, status, conclusion, created_at, started_at, completed_at, html_url, \
+const JOB_FIELDS: &str = "{id, name, status, conclusion, created_at, started_at, completed_at, html_url, \
      runner_name, labels, steps: [(.steps // [])[] | {number, name, status, conclusion, started_at, completed_at}]}";
 
 const WORKFLOW_FIELDS: &str = ".workflows[] | {id, name}";
@@ -52,6 +52,10 @@ pub enum Request {
     Log {
         job: u64,
     },
+    /// One job, for a log viewer that is open longer than its run is listed.
+    Job {
+        job: u64,
+    },
 }
 
 impl Request {
@@ -64,7 +68,8 @@ impl Request {
             (Self::Jobs { run: a, .. }, Self::Jobs { run: b, .. }) => a == b,
             (Self::Artifacts { run: a, .. }, Self::Artifacts { run: b, .. }) => a == b,
             (Self::Annotations { job: a }, Self::Annotations { job: b })
-            | (Self::Log { job: a }, Self::Log { job: b }) => a == b,
+            | (Self::Log { job: a }, Self::Log { job: b })
+            | (Self::Job { job: a }, Self::Job { job: b }) => a == b,
             _ => false,
         }
     }
@@ -98,9 +103,10 @@ impl Request {
             Self::Values {
                 field: Field::Actor,
             } => all("collaborators?per_page=100".into(), ".[].login"),
-            Self::Jobs { run, .. } => {
-                all(format!("actions/runs/{run}/jobs?per_page=100"), JOB_FIELDS)
-            }
+            Self::Jobs { run, .. } => all(
+                format!("actions/runs/{run}/jobs?per_page=100"),
+                &format!(".jobs[] | {JOB_FIELDS}"),
+            ),
             Self::Artifacts { run, .. } => all(
                 format!("actions/runs/{run}/artifacts?per_page=100"),
                 ARTIFACT_FIELDS,
@@ -111,6 +117,7 @@ impl Request {
                 ANNOTATION_FIELDS,
             ),
             Self::Log { job } => api(format!("actions/jobs/{job}/logs")),
+            Self::Job { job } => filtered(format!("actions/jobs/{job}"), JOB_FIELDS),
         }
     }
 }
@@ -225,6 +232,8 @@ pub struct Running<T = Request> {
     started: Millis,
     stdout: String,
     stderr: String,
+    /// The answer is a log that was too long to read to its end.
+    pub cut: bool,
 }
 
 /// How a process ended.
@@ -242,6 +251,7 @@ impl<T> Running<T> {
             started: now,
             stdout: String::new(),
             stderr: String::new(),
+            cut: false,
         }
     }
 
@@ -273,6 +283,14 @@ impl Running<Request> {
             End::Exit { ok: true } => Ok(std::mem::take(&mut self.stdout)),
             End::Exit { ok: false } => Err(gh_error(&self.stderr)),
             End::TimedOut => Err("gh took too long to answer.".into()),
+            End::Lost(Error::Failed(e))
+                if e.contains("exceeded")
+                    && matches!(self.request, Request::Log { .. })
+                    && !self.stdout.is_empty() =>
+            {
+                self.cut = true;
+                Ok(std::mem::take(&mut self.stdout))
+            }
             End::Lost(e) => Err(host_error(&e)),
         })
     }
@@ -537,5 +555,27 @@ mod tests {
         let mut stuck = Running::new(action, Box::new(Chunks(vec![])), 0);
         assert_eq!(stuck.poll(TIMEOUT_MS), None);
         assert_eq!(stuck.poll(TIMEOUT_MS + 1), Some(Outcome::Unknown));
+    }
+
+    #[test]
+    fn a_log_that_is_too_long_is_shown_as_far_as_it_came() {
+        struct TooLong(bool);
+        impl Proc for TooLong {
+            fn poll(&mut self) -> Result<Chunk, Error> {
+                if std::mem::replace(&mut self.0, true) {
+                    return Err(Error::Failed("process stdout exceeded 16 MiB limit".into()));
+                }
+                Ok(chunk("start", "", None))
+            }
+        }
+        let ended = |request: Request| {
+            let mut running = Running::new(request, Box::new(TooLong(false)), 0);
+            (running.poll(0).unwrap(), running.cut)
+        };
+        assert_eq!(ended(Request::Log { job: 1 }), (Ok("start".into()), true));
+        assert!(
+            ended(Request::Repo).0.is_err(),
+            "half an answer is of no use"
+        );
     }
 }

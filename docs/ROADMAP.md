@@ -10,7 +10,7 @@ OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
 |---|---|---|
 | 0.1.0 | Released 2026-12-23 | Phase 1 |
 | 0.2.0 | Released 2026-12-23 | The first part of phase 2 |
-| Next | Unreleased, on `main` | More of phase 2: jobs in groups. Groundwork for phases 3 and 5, which nothing in the plugin uses yet, and an overview for the marketplace |
+| Next | Unreleased, on `main` | More of phase 2: jobs in groups, and the log viewer. Groundwork for phases 3 and 5, which nothing in the plugin uses yet, and an overview for the marketplace |
 
 ## Differences that shape the plan
 
@@ -41,14 +41,14 @@ Unreleased:
 - Jobs of reusable workflows grouped by the ` / ` in their names, with a combined status per group. As in the JetBrains
   plugin, matrix jobs like `test (3.12)` aren't grouped by their values
 - Jobs sorted by status on request
+- A log viewer in the editor area (`webTabs`), beside the *Log* tab: colors, folding, search, next error, timestamps,
+  copying, and saving the full log
 
 Still to do:
 
 | Feature | How | Notes |
 |---|---|---|
 | Older runs | A “Load more” item at the end of the list; `page=` | Until then, the setting for the number of runs goes up to 100 |
-| Log viewer: the log's own colors, search, next error, timestamps | In the *Log* tab, or a `webTabs` page in the editor area for more room | The largest item of this phase. `joblog.rs` drops ANSI codes and timestamps today |
-| Copy or save the full log | `clipboard`; `openidea.saveFile` from the web page | |
 | More details of a job: runner group, attempt, branch and commit | More fields in the jobs request | |
 
 ## Phase 3: act on runs (groundwork unreleased, 0.3)
@@ -118,5 +118,5 @@ A `webTabs` page with a section for each, all over `gh api`.
 
 ## Suggested order
 
-The rest of phase 2 and phase 3 give the most: the log viewer, re-run and dispatch are what people open the browser for.
+Phase 3 gives the most: re-run and dispatch are what people open the browser for.
 Phase 4 is small and can go before the dispatch dialog.

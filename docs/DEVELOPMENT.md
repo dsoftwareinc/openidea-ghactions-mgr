@@ -14,6 +14,7 @@ Rust on OpenIDEA's SDK. References: [plugin docs](https://openidea.sh/plugins),
 | `src/repos.rs`       | Finds the project's repositories on GitHub                                                |
 | `src/filter.rs`      | Which runs to list, and what that asks GitHub for                                         |
 | `src/page.html`      | The page in the tool window. `src/page.rs` adds the icons and reads its messages          |
+| `web/log.html`       | The page of the log viewer, in the editor area. `src/viewer.rs` reads its messages        |
 | `icons/`             | From the JetBrains plugin; `cancelled`, `warning`, `error`, `info`, `artifact` are drawn here |
 | `src/gh.rs`          | `gh` requests, run in the background                                                      |
 | `src/jobs.rs`        | A run's jobs as a tree of groups                                                          |

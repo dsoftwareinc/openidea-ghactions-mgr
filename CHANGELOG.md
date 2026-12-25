@@ -4,6 +4,11 @@
 
 - Jobs of reusable workflows are grouped, with a combined status. Groups with a failed or unfinished job start open.
   Select a group to list its jobs
+- Log viewer in the editor area: double-click a job or step, press Enter on it, or choose *Open Log*. It has the log's
+  colors, folding groups, search (Ctrl+F or ⌘F), next and previous error (F2, Shift+F2), timestamps and line wrapping
+- Copy a step or the whole log, and save the complete log to a file. Copying needs the new optional permission
+  *clipboard*
+- Logs over 16 MB show their first part instead of nothing
 - *Sort by status* puts running, waiting and failed jobs first
 
 ### 🧰 Maintenance

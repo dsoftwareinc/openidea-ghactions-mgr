@@ -1,0 +1,644 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Job Log</title>
+<style>
+  :root {
+    --ansi-0: #000000; --ansi-1: #b3261e; --ansi-2: #1a7f37; --ansi-3: #8a6100; --ansi-4: #0550ae; --ansi-5: #8250df; --ansi-6: #0b7285; --ansi-7: #6e7781;
+    --ansi-8: #57606a; --ansi-9: #cf222e; --ansi-10: #2da44e; --ansi-11: #9a6700; --ansi-12: #0969da; --ansi-13: #a475f9; --ansi-14: #1b7c83; --ansi-15: #8c959f;
+  }
+  :root[data-theme=dark] {
+    --ansi-0: #6e7681; --ansi-1: #f47067; --ansi-2: #57ab5a; --ansi-3: #c69026; --ansi-4: #539bf5; --ansi-5: #b083f0; --ansi-6: #39c5cf; --ansi-7: #adbac7;
+    --ansi-8: #8b949e; --ansi-9: #ff938a; --ansi-10: #6bc46d; --ansi-11: #daaa3f; --ansi-12: #6cb6ff; --ansi-13: #dcbdfb; --ansi-14: #56d4dd; --ansi-15: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body { margin: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--openidea-bg); color: var(--openidea-fg); font: var(--openidea-font-size, 13px) var(--openidea-font-ui, sans-serif); }
+  @keyframes rotate-keyframes { to { transform: rotate(360deg); } }
+  button { font: inherit; color: inherit; background: none; border: 0; border-radius: 4px; padding: 3px 7px; white-space: nowrap; }
+  button:hover { background: var(--openidea-bg-hover); }
+  button:disabled { opacity: 0.45; }
+  button[aria-pressed=true] { background: var(--openidea-bg-selected); }
+  :focus-visible { outline: 1px solid var(--openidea-focus-ring); outline-offset: -1px; }
+  .icon { flex: none; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; }
+  .icon svg { width: 16px; height: 16px; }
+  .icon[data-icon=checkmark] svg, .icon[data-icon=watch] svg { width: 13px; height: 13px; }
+  .muted { color: var(--openidea-fg-muted); }
+  .spacer { flex: 1; }
+  .bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px 6px; border-bottom: 1px solid var(--openidea-border); }
+  #title { display: flex; align-items: center; gap: 6px; min-width: 0; margin-right: 8px; }
+  #title b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #find input { width: 260px; font: inherit; color: inherit; background: var(--openidea-bg-input, var(--openidea-bg)); border: 1px solid var(--openidea-border); border-radius: 4px; padding: 3px 6px; }
+  #message { flex: none; padding: 8px 12px; border-bottom: 1px solid var(--openidea-border); color: var(--openidea-fg-muted); white-space: pre-wrap; user-select: text; }
+  #body { position: relative; flex: 1; min-height: 0; }
+  /* The page keeps the place itself when the height of what is above it turns out to be another. */
+  #scroll { height: 100%; overflow: auto; overflow-anchor: none; outline: none; }
+  #content { min-width: 100%; width: max-content; }
+  .wrap #content { width: auto; }
+  #sticky { position: absolute; top: 0; left: 0; right: 0; background: var(--openidea-bg-elevated, var(--openidea-bg)); border-bottom: 1px solid var(--openidea-border); }
+  .step { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; white-space: nowrap; cursor: default; }
+  .step:hover { background: var(--openidea-bg-hover); }
+  .step .copy { visibility: hidden; color: var(--openidea-link); padding: 1px 4px; }
+  .step:hover .copy, .step:focus-within .copy { visibility: visible; }
+  .twisty { flex: none; width: 12px; color: var(--openidea-fg-muted); text-align: center; }
+  .errors { color: var(--openidea-danger); }
+  .line { display: flex; padding: 0 8px 0 26px; min-height: 1.5em; font: calc(var(--openidea-font-size, 13px) - 1px) / 1.5 var(--openidea-font-mono, monospace); user-select: text; }
+  .line:hover { background: var(--openidea-bg-hover); }
+  .text { flex: 1; white-space: pre; tab-size: 8; }
+  .wrap .text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+  .time { display: none; flex: none; padding-right: 10px; color: var(--openidea-fg-muted); user-select: none; }
+  .times .time { display: block; }
+  .inside { padding-left: 42px; }
+  .group { cursor: default; }
+  .group .twisty { width: 16px; user-select: none; }
+  .k3 { color: var(--ansi-1); } .k4 { color: var(--ansi-3); } .k5 { color: var(--ansi-6); } .k6 { color: var(--ansi-4); } .k7 { color: var(--openidea-fg-muted); }
+  .link { color: var(--openidea-link); text-decoration: underline; cursor: pointer; }
+  mark { color: #000; background: #e8c34a; }
+  mark.now { background: #ff9632; }
+  .now-line { background: var(--openidea-bg-selected) !important; }
+</style>
+<div class="bar" role="toolbar" aria-label="Log">
+  <span id="title"></span>
+  <span class="spacer"></span>
+  <button id="previous" title="Previous error (Shift+F2)" aria-label="Previous error">↑</button>
+  <button id="next" title="Next error (F2)">↓ Error</button>
+  <button id="search" title="Find (Ctrl+F or ⌘F)">Find</button>
+  <button id="times">Timestamps</button>
+  <button id="wrap">Wrap lines</button>
+  <button id="copy">Copy Log</button>
+  <button id="save">Save Log…</button>
+  <button id="github">Open on GitHub</button>
+</div>
+<div id="find" class="bar" role="search" hidden>
+  <input type="text" aria-label="Find in the log" placeholder="Find in the log" spellcheck="false">
+  <button data-go="-1" title="Previous match (Shift+Enter)" aria-label="Previous match">↑</button>
+  <button data-go="1" title="Next match (Enter)" aria-label="Next match">↓</button>
+  <span id="count" class="muted" role="status"></span>
+  <span class="spacer"></span>
+  <button id="close" title="Close (Escape)" aria-label="Close">✕</button>
+</div>
+<div id="message" hidden></div>
+<div id="body">
+  <div id="scroll" tabindex="0"><div id="content"></div></div>
+  <div id="sticky" hidden></div>
+</div>
+<script>
+"use strict";
+const $ = (selector, from = document) => from.querySelector(selector);
+
+/** An element with properties and children. What was logged only ever becomes text. */
+function el(tag, props, ...children) {
+  const { data, attrs, ...rest } = props ?? {};
+  const e = Object.assign(document.createElement(tag), rest);
+  Object.assign(e.dataset, data);
+  for (const [name, value] of Object.entries(attrs ?? {})) e.setAttribute(name, value);
+  e.append(...children.filter((c) => c != null));
+  return e;
+}
+
+let icons = {};
+function icon(name) {
+  const dark = document.documentElement.dataset.theme === "dark" && icons[`${name}_dark`];
+  const e = el("span", { className: "icon", data: { icon: name }, attrs: { "aria-hidden": "true" } });
+  e.innerHTML = dark || icons[name] || ""; // from the plugin's own package
+  return e;
+}
+
+// --- the plugin --------------------------------------------------------------------
+
+/** Which repository and step the tab was opened for. */
+let params = null;
+/** What the plugin said about the job. */
+let job = null;
+const post = (message) => { if (params) openidea.postMessage(JSON.stringify({ repo: params.repo, ...message })); };
+
+/**
+ * The log's steps, in order: `info` from the plugin, the `lines` that are here, each `[time, kind, text, spans]`, and
+ * for each line the line of the group it is in, or -1. `next` is where the plugin goes on, `null` at the end.
+ */
+let steps = [];
+const [GROUP, END, ERROR] = [1, 2, 3];
+let saving = null;
+
+const newStep = (info) => ({ info, open: false, lines: [], groups: [], opened: new Set(), group: -1, next: 0, asked: false, waiting: [] });
+const done = (step) => step.next === null;
+const ask = (step) => post({ op: "step", n: step.info.number, from: step.next });
+
+/** Resolves when all of a step's lines are here. */
+function load(step) {
+  if (done(step)) return Promise.resolve();
+  if (!step.asked) { step.asked = true; ask(step); }
+  return new Promise((resolve) => step.waiting.push(resolve));
+}
+
+function take(message) {
+  const step = steps.find((s) => s.info.number === message.n);
+  // An answer that was already here, as the page may ask twice.
+  if (!step || step.next !== message.from) return;
+  for (const line of message.lines) {
+    if (line[1] === GROUP) step.group = step.lines.length;
+    // Its group's own line, too.
+    step.groups.push(step.group);
+    if (line[1] === END) step.group = -1;
+    step.lines.push(line);
+  }
+  step.next = message.next;
+  if (done(step)) { step.asked = false; for (const resolve of step.waiting.splice(0)) resolve(); }
+  else ask(step);
+  if (step.open) layout();
+}
+
+function takeRaw(message) {
+  if (!saving || saving.from !== message.from) return;
+  saving.parts.push(message.text);
+  saving.from = message.next;
+  if (message.next != null) return post({ op: "raw", from: message.next });
+  const { parts } = saving;
+  saving = null;
+  drawBar();
+  const title = job.title.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "-").replace(/^[\s.]+/, "").slice(0, 100).trim() || "job";
+  openidea.saveFile({ name: `${title}-${job.id}.log`, data: parts.join("") })
+    .catch((e) => say(`Could not save the log: ${e?.message ?? e}`));
+}
+
+openidea.onMessage((text) => {
+  const message = JSON.parse(text);
+  if (message.type === "job") takeJob(message);
+  else if (message.type === "step") take(message);
+  else if (message.type === "raw") takeRaw(message);
+  else if (message.type === "copied") flash(message.n);
+});
+
+let started = false;
+function takeJob(message) {
+  const before = job;
+  job = message;
+  icons = message.icons ?? icons;
+  // The page's own switches win once it is open.
+  if (!before) { setSwitch("wrap", job.preferences.wrap); setSwitch("times", job.preferences.times); }
+  // The steps of a log don't change, but their details may be newer.
+  const same = steps.length === job.steps.length && steps.every((s, i) => s.info.number === job.steps[i].number);
+  if (same) steps.forEach((s, i) => { s.info = job.steps[i]; });
+  else steps = job.steps.map(newStep);
+  say(job.cut ? "This log is over 16 MB. Only its first part is shown: open it on GitHub to read all of it." : job.message, job.failed);
+  drawBar();
+  layout();
+  if (job.loaded) {
+    // The plugin dropped the log meanwhile, and has it again.
+    for (const step of steps) if (step.asked) ask(step);
+    if (saving) post({ op: "raw", from: saving.from });
+    if (!started) { started = true; start(); }
+  }
+  look();
+}
+
+/** Opens the step that the user chose, or else the one that failed. */
+function start() {
+  const chosen = steps.find((s) => s.info.number === params.step);
+  const step = chosen ?? steps.find((s) => s.info.failed) ?? (steps.length === 1 ? steps[0] : null);
+  if (step) goTo(step);
+}
+
+async function goTo(step) {
+  if (!step.info.empty) { step.open = true; layout(); await load(step); }
+  reveal(steps.indexOf(step), -1);
+}
+
+let looking = 0;
+/** Asks again when the job isn't done. Not while the tab is hidden. */
+function look() {
+  clearTimeout(looking);
+  if (visible && job && job.id && !job.completed && job.refresh) looking = setTimeout(() => post({ op: "look" }), job.refresh);
+}
+
+let visible = true;
+async function begin() {
+  const take = (tab) => {
+    const before = params;
+    params = JSON.parse(tab.params);
+    if (tab.visible !== visible) {
+      visible = tab.visible;
+      if (visible && job && !job.completed) post({ op: "look" });
+      else look();
+    }
+    // Opened again from the tool window, maybe on another step.
+    if (before && before.at !== params.at) {
+      const step = steps.find((s) => s.info.number === params.step);
+      if (started && step) goTo(step);
+    }
+  };
+  openidea.tab.onChange(take);
+  take(await openidea.tab.get());
+  post({ op: "ready" });
+  // The IDE may have dropped the plugin with what it was asked for. It still has to find the repository, too.
+  setInterval(() => {
+    if (!job || job.loading || saving || steps.some((s) => s.asked)) post({ op: "ready" });
+  }, 4000);
+}
+
+// --- rows: what is unfolded, from top to bottom ---------------------------------------
+
+/** For each row its step and line. The line is -1 for the step itself. */
+let rowSteps = new Int32Array(0);
+let rowLines = new Int32Array(0);
+/** Rows are drawn in blocks, and only those near the ones on screen. */
+const BLOCK = 50;
+let heights = new Float64Array(0);
+let drawn = new Map();
+const scroll = $("#scroll");
+const content = $("#content");
+const LINE = 18, STEP = 26;
+
+const isShown = (step, i) => step.lines[i][1] !== END && (step.groups[i] < 0 || step.groups[i] === i || step.opened.has(step.groups[i]));
+
+/** The first row on screen, as it was drawn last. */
+let place = null;
+
+/** Works out the rows again, keeping the one at the top where it is. */
+function layout(top = topRow()) {
+  const at = top && { step: rowSteps[top.row], line: rowLines[top.row], y: top.y };
+  let count = 0;
+  for (const step of steps) count += 1 + (step.open ? step.lines.length : 0);
+  const newSteps = new Int32Array(count), newLines = new Int32Array(count);
+  let n = 0;
+  steps.forEach((step, s) => {
+    newSteps[n] = s; newLines[n++] = -1;
+    if (!step.open) return;
+    for (let i = 0; i < step.lines.length; i++) if (isShown(step, i)) { newSteps[n] = s; newLines[n++] = i; }
+  });
+  rowSteps = newSteps.subarray(0, n);
+  rowLines = newLines.subarray(0, n);
+  const focused = document.activeElement?.closest?.("#content .step")?.dataset.step;
+  redraw();
+  if (at && at.step < steps.length) show(rowOf(at.step, at.line), at.y);
+  if (focused != null) $(`.step[data-step="${focused}"]`, content)?.focus({ preventScroll: true });
+}
+
+function redraw() {
+  heights = new Float64Array(Math.ceil(rowSteps.length / BLOCK));
+  for (let row = 0; row < rowSteps.length; row++) heights[Math.floor(row / BLOCK)] += rowLines[row] < 0 ? STEP : LINE;
+  drawn = new Map();
+  content.replaceChildren();
+  render();
+}
+
+/** The row of a line, or the one before it if it is folded. */
+function rowOf(step, line) {
+  let low = 0, high = rowSteps.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >> 1;
+    if (rowSteps[middle] < step || (rowSteps[middle] === step && rowLines[middle] <= line)) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
+const blockTop = (block) => { let top = 0; for (let i = 0; i < block; i++) top += heights[i]; return top; };
+const rowElement = (row) => drawn.get(Math.floor(row / BLOCK))?.children[row % BLOCK];
+const yOf = (e) => e.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+
+/** The first row on screen and where it is. */
+function topRow() {
+  for (const block of [...drawn.keys()].sort((a, b) => a - b)) {
+    const box = drawn.get(block);
+    if (yOf(box) + box.offsetHeight <= 0) continue;
+    for (let i = 0; i < box.children.length; i++) {
+      const y = yOf(box.children[i]);
+      if (y + box.children[i].offsetHeight > 0) return { row: block * BLOCK + i, y };
+    }
+  }
+  return null;
+}
+
+/** Scrolls so that a row is `y` below the top. */
+function show(row, y) {
+  const block = Math.floor(row / BLOCK);
+  if (!rowElement(row)) { scroll.scrollTop = blockTop(block) + (row % BLOCK) * LINE - y; render(); }
+  // Drawing what is around it finds out real heights, which move it.
+  for (let i = 0; i < 4; i++) {
+    const e = rowElement(row);
+    if (!e) { scroll.scrollTop = blockTop(block) + (row % BLOCK) * LINE - y; render(); continue; }
+    const off = yOf(e) - y;
+    if (Math.abs(off) < 1) break;
+    scroll.scrollTop += off;
+    render();
+  }
+}
+
+function render() {
+  for (let round = 0; round < 4; round++) {
+    const from = scroll.scrollTop - 600, to = scroll.scrollTop + scroll.clientHeight + 600;
+    let first = -1, last = -1, top = 0, above = 0, below = 0;
+    for (let i = 0; i < heights.length; i++) {
+      const bottom = top + heights[i];
+      if (bottom <= from) above = bottom;
+      else if (top < to) { if (first < 0) first = i; last = i; }
+      else below += heights[i];
+      top = bottom;
+    }
+    if (first < 0 && heights.length) { first = last = heights.length - 1; above = top - heights[last]; }
+    const wanted = first < 0 ? 0 : last - first + 1;
+    let all = drawn.size === wanted;
+    for (let i = first; all && first >= 0 && i <= last; i++) all = drawn.has(i);
+    if (all) break;
+    // What was on screen stays where it was.
+    const anchor = [...drawn].filter(([i, e]) => i >= first && i <= last && yOf(e) + e.offsetHeight > 0).sort((a, b) => a[0] - b[0])[0];
+    const y = anchor && yOf(anchor[1]);
+    for (const [i, e] of drawn) if (i < first || i > last) { e.remove(); drawn.delete(i); }
+    let before = null;
+    for (let i = last; first >= 0 && i >= first; i--) {
+      if (!drawn.has(i)) { const e = drawBlock(i); drawn.set(i, e); content.insertBefore(e, before); }
+      before = drawn.get(i);
+    }
+    content.style.paddingTop = `${above}px`;
+    content.style.paddingBottom = `${below}px`;
+    for (const [i, e] of drawn) heights[i] = e.offsetHeight;
+    if (anchor) { const off = yOf(anchor[1]) - y; if (Math.abs(off) >= 1) scroll.scrollTop += off; }
+  }
+  drawSticky();
+}
+
+function drawBlock(block) {
+  const box = el("div");
+  const end = Math.min(rowSteps.length, (block + 1) * BLOCK);
+  for (let row = block * BLOCK; row < end; row++) box.append(rowLines[row] < 0 ? stepRow(rowSteps[row]) : lineRow(rowSteps[row], rowLines[row]));
+  return box;
+}
+
+function stepRow(s) {
+  const step = steps[s];
+  const { info } = step;
+  const folds = job.loaded && !info.empty;
+  const row = el("div", {
+    className: "step", tabIndex: 0, data: { step: s },
+    attrs: { role: "button", ...(folds && { "aria-expanded": String(step.open) }) },
+    onclick: () => toggle(step),
+    onkeydown: (e) => { if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(step); } },
+  },
+  el("span", { className: "twisty", textContent: folds ? (step.open ? "▾" : "▸") : "" }), icon(info.icon),
+  el("span", { textContent: `${info.number}  ${info.title}` }), el("span", { className: "muted", textContent: info.detail }),
+  info.errors ? el("span", { className: "errors", textContent: info.errors === 1 ? "1 error" : `${info.errors} errors` }) : null,
+  step.open && !done(step) ? el("span", { className: "muted", textContent: "Loading…" }) : null,
+  folds ? el("button", { className: "copy", textContent: "Copy", title: "Copy the log of this step", data: { copy: info.number }, onclick: (e) => { e.stopPropagation(); post({ op: "copy", n: info.number }); } }) : null);
+  return row;
+}
+
+function toggle(step) {
+  if (!job.loaded || step.info.empty) return;
+  step.open = !step.open;
+  const s = steps.indexOf(step);
+  const row = rowOf(s, -1);
+  const e = rowElement(row);
+  // From the bar at the top: its own row may be far above.
+  const y = e ? Math.max(0, yOf(e)) : 0;
+  layout();
+  show(rowOf(s, -1), y);
+  if (step.open) load(step);
+}
+
+const clock = (at) => { const t = new Date(at); return [t.getHours(), t.getMinutes(), t.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":"); };
+
+function lineRow(s, i) {
+  const step = steps[s];
+  const [at, kind, text, spans] = step.lines[i];
+  const box = el("span", { className: `text k${kind}` });
+  fill(box, s, i, text, spans);
+  const isGroup = kind === GROUP;
+  const row = el("div", { className: "line" + (isGroup ? " group" : step.groups[i] >= 0 ? " inside" : "") },
+    el("span", { className: "time", textContent: at == null ? "        " : clock(at) }),
+    isGroup ? el("span", { className: "twisty", textContent: step.opened.has(i) ? "▾" : "▸" }) : null, box);
+  if (isGroup) row.onclick = () => {
+    if (!getSelection().isCollapsed) return;
+    if (!step.opened.delete(i)) step.opened.add(i);
+    layout();
+  };
+  if (current && current.s === s && current.i === i) row.classList.add("now-line");
+  return row;
+}
+
+const LINK = /https?:\/\/[^\s<>"'`\u0000-\u001f]+/g;
+
+/** A line's text with its colors, links and what was searched for. */
+function fill(box, s, i, text, spans) {
+  const links = text.includes("://") ? [...text.matchAll(LINK)].map((m) => [m.index, m.index + m[0].replace(/[).,;:!?\]}]+$/, "").length]) : [];
+  const found = pattern ? [...text.matchAll(pattern)].filter((m) => m[0]).map((m) => [m.index, m.index + m[0].length]) : [];
+  if (!spans && !links.length && !found.length) { box.textContent = text; return; }
+  const cuts = new Set([0, text.length]);
+  for (const [from, to] of [...(spans ?? []), ...links, ...found]) cuts.add(Math.min(from, text.length)).add(Math.min(to, text.length));
+  const at = [...cuts].sort((a, b) => a - b);
+  // All are in order and don't overlap their own kind.
+  const walk = (list) => { let n = 0; return (from) => { while (n < list.length && list[n][1] <= from) n++; return n < list.length && list[n][0] <= from ? list[n] : null; }; };
+  const [spanAt, linkAt, foundAt] = [walk(spans ?? []), walk(links), walk(found)];
+  for (let n = 0; n + 1 < at.length; n++) {
+    const [from, to] = [at[n], at[n + 1]];
+    const [span, link, match] = [spanAt(from), linkAt(from), foundAt(from)];
+    const e = el(match ? "mark" : "span", { textContent: text.slice(from, to) });
+    if (match && now && now[0] === s && now[1] === i && now[2] === match[0]) e.className = "now";
+    if (span) {
+      const color = (c) => (typeof c === "number" ? `var(--ansi-${c})` : c);
+      if (span[2] != null && !match) e.style.color = color(span[2]);
+      if (span[3] != null && !match) e.style.backgroundColor = color(span[3]);
+      if (span[4] & 1) e.style.fontWeight = "bold";
+      if (span[4] & 2) e.style.fontStyle = "italic";
+      if (span[4] & 4) e.style.textDecoration = "underline";
+    }
+    if (link) {
+      const url = text.slice(link[0], link[1]);
+      e.classList.add("link");
+      e.title = url;
+      e.onclick = (event) => { event.stopPropagation(); if (getSelection().isCollapsed) post({ op: "url", url }); };
+    }
+    box.append(e);
+  }
+}
+
+/** The header of the step at the top stays on screen. */
+function drawSticky() {
+  const top = place = topRow();
+  const sticky = $("#sticky");
+  const s = top && (rowLines[top.row] >= 0 || top.y < 0) ? rowSteps[top.row] : -1;
+  sticky.hidden = s < 0 || !steps[s].open;
+  if (!sticky.hidden) sticky.replaceChildren(stepRow(s));
+}
+
+let waiting = 0;
+scroll.addEventListener("scroll", () => { waiting ||= requestAnimationFrame(() => { waiting = 0; render(); }); });
+let width = 0;
+new ResizeObserver(() => {
+  // Lines wrap elsewhere, so no height is right any more.
+  if (width !== scroll.clientWidth && document.body.classList.contains("wrap")) layout(place);
+  else render();
+  width = scroll.clientWidth;
+}).observe(scroll);
+
+/** Unfolds what a line is in and shows it. */
+function reveal(s, i) {
+  const step = steps[s];
+  if (i >= 0) {
+    step.open = true;
+    if (step.groups[i] >= 0) step.opened.add(step.groups[i]);
+  }
+  layout();
+  show(rowOf(s, i), i < 0 ? 0 : Math.max(60, scroll.clientHeight / 3));
+}
+
+// --- errors ---------------------------------------------------------------------------
+
+/** The error that was gone to last. */
+let current = null;
+let going = false;
+
+/** The next or previous line with an error, around the end. Without any, the steps that failed. */
+async function goToError(direction) {
+  if (going || !job?.loaded) return;
+  going = true;
+  try {
+    const marked = steps.some((s) => s.info.errors);
+    const n = steps.length;
+    const from = current ?? { s: direction > 0 ? 0 : n - 1, i: direction > 0 ? -1 : Infinity };
+    for (let k = 0; k <= n; k++) {
+      const s = (((from.s + direction * k) % n) + n) % n;
+      const step = steps[s];
+      if (!marked) {
+        if (!step.info.failed || (k === 0 && current)) continue;
+        current = { s, i: -1 };
+        return reveal(s, -1);
+      }
+      if (!step.info.errors) continue;
+      await load(step);
+      let i = k > 0 ? (direction > 0 ? 0 : step.lines.length - 1) : direction > 0 ? from.i + 1 : Math.min(from.i, step.lines.length) - 1;
+      while (i >= 0 && i < step.lines.length && step.lines[i][1] !== ERROR) i += direction;
+      if (i < 0 || i >= step.lines.length) continue;
+      current = { s, i };
+      return reveal(s, i);
+    }
+  } finally {
+    going = false;
+  }
+}
+
+// --- search ---------------------------------------------------------------------------
+
+/** What is searched for, and all that was found: step, line and where in the line. */
+let pattern = null;
+let matches = [];
+let now = null;
+let searches = 0;
+const MOST = 10000;
+
+function openFind() {
+  $("#find").hidden = false;
+  const input = $("#find input");
+  const selected = String(getSelection());
+  if (selected && !selected.includes("\n") && document.activeElement !== input) { input.value = selected; find(); }
+  input.focus();
+  input.select();
+}
+
+function closeFind() {
+  $("#find").hidden = true;
+  searches++;
+  pattern = null; matches = []; now = null;
+  layout();
+  scroll.focus();
+}
+
+/** Searches folded steps too, so all of them are loaded first. */
+async function find() {
+  const search = ++searches;
+  const text = $("#find input").value;
+  pattern = text ? new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi") : null;
+  matches = []; now = null;
+  if (!pattern) { count(); return layout(); }
+  $("#count").textContent = "Searching…";
+  if (!job?.loaded) return;
+  for (const step of steps) { if (!step.info.empty) await load(step); if (search !== searches) return; }
+  steps.forEach((step, s) => step.lines.forEach(([, kind, line], i) => {
+    if (kind === END || matches.length >= MOST) return;
+    for (const m of line.matchAll(pattern)) matches.push([s, i, m.index]);
+  }));
+  // The first one from what is on screen.
+  const top = topRow();
+  const from = top ? [rowSteps[top.row], rowLines[top.row]] : [0, -1];
+  const at = matches.findIndex(([s, i]) => s > from[0] || (s === from[0] && i >= from[1]));
+  if (matches.length) goToMatch(at < 0 ? 0 : at);
+  else { count(); layout(); }
+}
+
+function goToMatch(at) {
+  now = matches[at];
+  count();
+  reveal(now[0], now[1]);
+}
+
+function count() {
+  $("#count").textContent = !pattern ? "" : !matches.length ? "Nothing found" : `${matches.indexOf(now) + 1} of ${matches.length >= MOST ? `${MOST} or more` : matches.length}`;
+}
+
+const nextMatch = (direction) => { if (matches.length) goToMatch((matches.indexOf(now) + direction + matches.length) % matches.length); };
+
+let typing = 0;
+$("#find input").oninput = () => { clearTimeout(typing); typing = setTimeout(find, 150); };
+$("#find input").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); nextMatch(e.shiftKey ? -1 : 1); } };
+for (const button of document.querySelectorAll("[data-go]")) button.onclick = () => nextMatch(Number(button.dataset.go));
+$("#close").onclick = closeFind;
+
+// --- the bar --------------------------------------------------------------------------
+
+function drawBar() {
+  $("#title").replaceChildren(...(job.icon ? [icon(job.icon), el("b", { textContent: job.title, title: job.title }), el("span", { className: "muted", textContent: job.detail })] : []));
+  const errors = steps.reduce((sum, s) => sum + (s.info.errors ?? 0), 0);
+  $("#next").textContent = errors ? `↓ Error (${errors})` : "↓ Error";
+  $("#next").disabled = $("#previous").disabled = !job.loaded || (!errors && !steps.some((s) => s.info.failed));
+  $("#copy").disabled = $("#search").disabled = !job.loaded;
+  $("#save").disabled = !job.loaded || job.cut || !!saving;
+  $("#save").title = job.cut ? "This log is too long to save here: open it on GitHub" : "Save the complete log, as GitHub has it";
+  $("#github").disabled = !job.icon;
+}
+
+function say(text, again) {
+  $("#message").hidden = !text;
+  $("#message").replaceChildren(text ?? "", again ? el("button", { className: "link", textContent: "Try again", onclick: () => post({ op: "again" }) }) : "");
+}
+
+function setSwitch(name, on) {
+  document.body.classList.toggle(name, on);
+  $(`#${name}`).setAttribute("aria-pressed", String(on));
+}
+
+for (const name of ["wrap", "times"]) $(`#${name}`).onclick = () => {
+  // Lines get another height, so the place has to be known before.
+  const top = topRow();
+  setSwitch(name, !document.body.classList.contains(name));
+  layout(top);
+  const has = (n) => document.body.classList.contains(n);
+  post({ op: "preferences", wrap: has("wrap"), times: has("times") });
+};
+
+/** Says on the button that it worked. */
+function flash(n) {
+  for (const button of n == null ? [$("#copy")] : document.querySelectorAll(`[data-copy="${n}"]`)) {
+    const text = n == null ? "Copy Log" : "Copy";
+    button.textContent = "Copied";
+    setTimeout(() => { button.textContent = text; }, 1500);
+  }
+}
+
+$("#next").onclick = () => goToError(1);
+$("#previous").onclick = () => goToError(-1);
+$("#search").onclick = openFind;
+$("#copy").onclick = () => post({ op: "copy", n: null });
+$("#save").onclick = () => { saving = { parts: [], from: 0 }; drawBar(); post({ op: "raw", from: 0 }); };
+$("#github").onclick = () => post({ op: "open", n: null });
+
+addEventListener("keydown", (e) => {
+  if (e.key === "F2" && !e.ctrlKey && !e.altKey && !e.metaKey) goToError(e.shiftKey ? -1 : 1);
+  else if (e.key.toLowerCase() === "f" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) openFind();
+  else if (e.key === "Escape" && !$("#find").hidden) closeFind();
+  else return;
+  e.preventDefault();
+});
+
+openidea.onThemeChange(() => { if (job) { drawBar(); layout(place); } });
+begin();
+</script>

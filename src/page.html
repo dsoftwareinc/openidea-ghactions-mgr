@@ -66,7 +66,7 @@
   td { padding: 2px 6px; vertical-align: top; overflow-wrap: anywhere; }
   td:first-child { color: var(--openidea-fg-muted); white-space: nowrap; }
   #menu { position: fixed; z-index: 1; background: var(--openidea-bg-elevated, var(--openidea-bg)); border: 1px solid var(--openidea-border); border-radius: 6px; padding: 4px; box-shadow: 0 4px 12px #0004; }
-  #menu button { font: inherit; color: inherit; background: none; border: 0; padding: 4px 12px; border-radius: 4px; }
+  #menu button { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: 0; padding: 4px 12px; border-radius: 4px; }
   #menu button:hover, #menu button:focus { background: var(--openidea-bg-selected); outline: none; }
   [hidden] { display: none !important; }
   /* Docked at a side: one above the other. */
@@ -83,7 +83,7 @@
 <div id="run" class="pane" hidden></div>
 </div>
 <div id="options" hidden></div>
-<div id="menu" hidden><button>Open on GitHub</button></div>
+<div id="menu" hidden><button data-op="view">Open Log</button><button data-op="open">Open on GitHub</button></div>
 <script>
 "use strict";
 const { root, icons } = "{{DATA}}";
@@ -142,6 +142,9 @@ function list(box, items, current, choose) {
   }));
 }
 
+/** Opens a job's log in the editor area, at a step if it is one's key. */
+const openLog = (key) => post({ op: "view", key });
+
 /** The jobs and their groups. A group is opened by its triangle, a double-click, or the right arrow key. */
 function tree(box, items, current) {
   const shown = items.filter((item) => !item.hidden);
@@ -158,7 +161,7 @@ function tree(box, items, current) {
       // The first click of two draws the rows again, so there is no `dblclick` on one of them.
       onclick: (e) => {
         row.focus({ preventScroll: true });
-        if (!isGroup) selectJob(item.id);
+        if (!isGroup) { selectJob(item.id); if (e.detail === 2) openLog(item.key); }
         else if (e.detail === 2) fold();
         else selectGroup(item.key);
       },
@@ -178,7 +181,7 @@ function section(box, value, empty, draw) {
   else update(box, value, () => [el("div", { className: "message", textContent: value.message ?? empty })]);
 }
 
-/** `toggle`: a switch at the end of the strip, as `[name, whether it is on, what to do]`. */
+/** `toggle`: a button at the end of the strip, as `[name, whether it is on or null if it is no switch, what to do]`. */
 function tabStrip(kind, strip, names, toggle) {
   update(strip, [kind, names, tabs[kind], toggle], () => [...names.map(([id, name, count]) => el("button", {
     data: { key: id },
@@ -189,7 +192,7 @@ function tabStrip(kind, strip, names, toggle) {
       className: "toggle",
       textContent: toggle[0],
       data: { key: "toggle" },
-      attrs: { "aria-pressed": String(toggle[1]) },
+      attrs: toggle[1] == null ? {} : { "aria-pressed": String(toggle[1]) },
       onclick: toggle[2],
     })] : [])]);
   for (const pane of strip.parentElement.querySelectorAll(":scope > [data-tab]")) pane.hidden = pane.dataset.tab !== tabs[kind];
@@ -391,7 +394,7 @@ function drawGroup(group) {
 
 function drawJob(job) {
   const pane = $("#job");
-  tabStrip("job", $(".tabs", pane), [["log", "Log"], ["annotations", "Annotations", job.annotations.items?.length], ["info", "Job"]]);
+  tabStrip("job", $(".tabs", pane), [["log", "Log"], ["annotations", "Annotations", job.annotations.items?.length], ["info", "Job"]], ["Open Log in Editor", null, () => openLog(state.job.key)]);
   drawLog(job);
   const annotations = $("[data-tab=annotations]", pane);
   section(annotations, job.annotations, "This job has no annotations.", (items) => update(annotations, items, () => items.map((a) =>
@@ -422,7 +425,8 @@ function drawLog(job) {
 }
 
 function logStep(job, step) {
-  const row = el("summary", { className: "row", data: { key: job.key.replace("job:", "step:") + ":" + step.number } }, ...label(step));
+  const key = job.key.replace("job:", "step:") + ":" + step.number;
+  const row = el("summary", { className: "row", data: { key }, ondblclick: () => openLog(key) }, ...label(step));
   if (!step.text) return el("details", { className: "empty", onclick: (e) => e.preventDefault() }, row);
   const details = el("details", null, row);
   const fill = () => { if (details.open && details.children.length === 1) details.append(logText(step.text)); };
@@ -492,6 +496,13 @@ openidea.onThemeChange(() => {
 });
 
 document.addEventListener("keydown", (e) => {
+  // A step is opened and folded with the space bar.
+  const logged = e.target.closest?.(".row")?.dataset.key;
+  if (e.key === "Enter" && hasLog(logged)) {
+    e.preventDefault();
+    openLog(logged);
+    return;
+  }
   const row = e.target.closest?.("[role=option], [role=treeitem]");
   // Opens and folds a group, as in the IDE's own trees.
   const open = { ArrowRight: "true", ArrowLeft: "false" }[e.key];
@@ -507,16 +518,18 @@ document.addEventListener("keydown", (e) => {
   row[move]?.click();
 });
 
+const hasLog = (key) => /^(job|step):/.test(key ?? "");
 const menu = $("#menu");
 document.addEventListener("contextmenu", (e) => {
   const key = e.target.closest?.(".row")?.dataset.key;
   if (!key) return;
   e.preventDefault();
+  $("[data-op=view]", menu).hidden = !hasLog(key);
   menu.hidden = false;
   menu.style.left = Math.min(e.clientX, innerWidth - menu.offsetWidth) + "px";
   menu.style.top = Math.min(e.clientY, innerHeight - menu.offsetHeight) + "px";
-  menu.firstElementChild.onclick = () => post({ op: "open", key });
-  menu.firstElementChild.focus();
+  for (const button of menu.children) button.onclick = () => post({ op: button.dataset.op, key });
+  $("button:not([hidden])", menu).focus();
 });
 for (const event of ["click", "blur"]) addEventListener(event, () => { menu.hidden = true; closeOptions(); });
 addEventListener("keydown", (e) => { if (e.key === "Escape") menu.hidden = true; });

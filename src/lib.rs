@@ -11,12 +11,13 @@ mod model;
 mod page;
 mod repos;
 mod session;
+mod viewer;
 mod workflow_file;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use openidea_plugin::host::{self, Project};
-use openidea_plugin::views::{Body, Button, View, ViewEvent, Viewport, Views};
+use openidea_plugin::views::{Body, Button, View, ViewEvent, Viewport, Views, WebTab, WebTabPatch};
 use openidea_plugin::{
     Error, Event, EventKind, Invocation, NotificationLevel, Plugin, RepositoryInfo, register_plugin,
 };
@@ -27,6 +28,7 @@ use model::{Millis, Repo};
 use repos::Found;
 use serde_json::{Value, json};
 use session::{Key, Session};
+use viewer::{Op, Preferences};
 
 const VIEW: &str = "runs";
 /// The shortest timer the IDE accepts.
@@ -240,7 +242,7 @@ impl GhActions {
                 }
                 Err(e) => {
                     failed = true;
-                    if session.answer(request, Err(host_error(&e))) && self.is_shown(index) {
+                    if session.answer(request, Err(host_error(&e)), false) && self.is_shown(index) {
                         schedule_refresh(index);
                     }
                 }
@@ -311,7 +313,7 @@ impl GhActions {
                 None => session.running.push(running),
                 Some(answer) => {
                     answered = true;
-                    refreshed |= session.answer(running.request, answer);
+                    refreshed |= session.answer(running.request, answer, running.cut);
                 }
             }
         }
@@ -334,6 +336,7 @@ impl GhActions {
             }
         }
         self.pump(index, project);
+        self.post_news(index);
         if answered {
             host::refresh_view(VIEW);
         }
@@ -425,6 +428,10 @@ impl GhActions {
                 }
             }
             page::Message::Sort { by_status } => self.by_status = by_status,
+            page::Message::View { key } => {
+                let key = Key::parse(&key).ok_or(Error::Invalid(key))?;
+                return self.open_log(index, &project, &key);
+            }
             page::Message::Open { key } => {
                 let key = Key::parse(&key).ok_or(Error::Invalid(key))?;
                 return self.open_on_github(ctx, Some(key));
@@ -446,6 +453,114 @@ impl GhActions {
         }
         self.pump(index, &project);
         host::refresh_view(VIEW);
+        Ok(())
+    }
+
+    /// Opens the log viewer on a job or one of its steps, or shows it if it is open.
+    fn open_log(&mut self, index: usize, project: &Project, key: &Key) -> Result<(), Error> {
+        let (run, id, step) = match *key {
+            Key::Job(run, job) => (run, job, None),
+            Key::Step(run, job, step) => (run, job, Some(step)),
+            _ => return Ok(()),
+        };
+        let session = &mut self.sessions[index];
+        let (Some(job), Some(repo)) = (session.job(run, id), session.repo()) else {
+            return Ok(());
+        };
+        let mut tab = WebTab::new(viewer::TAB, id.to_string(), viewer::title(&job.name));
+        tab.badge = Some(viewer::badge(job.state()));
+        tab.badge_tooltip = Some(job.state().label().into());
+        // The time tells the page that it was opened again, maybe on the same step.
+        let params = json!({"repo": repo.url, "step": step, "at": now()});
+        tab.params = Some(params.to_string());
+        host::open_web_tab(&tab)?;
+        session.view(id);
+        self.pump(index, project);
+        self.post_news(index);
+        Ok(())
+    }
+
+    /// Tells the log viewers what changed.
+    fn post_news(&mut self, index: usize) {
+        let news = self.sessions[index].take_news(now(), Preferences::stored());
+        for mut news in news {
+            let key = news.job.to_string();
+            if let Some((state, name)) = news.about {
+                let patch = WebTabPatch {
+                    title: Some(viewer::title(&name)),
+                    badge: Some(viewer::badge(state)),
+                    badge_tooltip: Some(state.label().into()),
+                    ..WebTabPatch::default()
+                };
+                let _ = host::update_web_tab(viewer::TAB, &key, &patch);
+            }
+            news.message["refresh"] = json!(refresh_ms());
+            news.message["icons"] = page::icons();
+            post_to_viewer(&key, &news.message);
+        }
+    }
+
+    /// What the user did in the log viewer of the job `key`, or what its page asks for.
+    fn viewer_message(&mut self, ctx: &Invocation, key: &str, text: &str) -> Result<(), Error> {
+        let message = viewer::Message::parse(text)?;
+        let job: u64 = key.parse().map_err(|_| Error::Invalid(key.into()))?;
+        let (shown, project) = self.session(ctx)?;
+        let sessions = self
+            .projects
+            .iter()
+            .find(|p| p.sessions.contains(&shown))
+            .map(|p| p.sessions.clone())
+            .unwrap_or_default();
+        let of_repo = |i: &usize| {
+            self.sessions[*i]
+                .repo()
+                .is_some_and(|r| r.url == message.repo)
+        };
+        // Until `gh` said which repository it is, there is none. The page asks again.
+        let Some(index) = sessions.into_iter().find(of_repo) else {
+            return Ok(());
+        };
+        let session = &mut self.sessions[index];
+        match message.op {
+            Op::Ready => session.view(job),
+            Op::Look => session.look(job),
+            Op::Again => session.view_again(job),
+            Op::Step { n, from } => {
+                if let Some(part) = session.viewed_log(job).and_then(|log| log.part(n, from)) {
+                    let mut message = json!(part);
+                    message["type"] = "step".into();
+                    message["n"] = n.into();
+                    message["from"] = from.into();
+                    post_to_viewer(key, &message);
+                }
+            }
+            Op::Raw { from } => {
+                if let Some((text, next)) =
+                    session.viewed_log(job).and_then(|log| log.raw_part(from))
+                {
+                    let message = json!({"type": "raw", "from": from, "text": text, "next": next});
+                    post_to_viewer(key, &message);
+                }
+            }
+            Op::Copy { n } => {
+                if let Some(text) = session.viewed_log(job).map(|log| log.copied(n)) {
+                    copy(key, n, &text);
+                }
+            }
+            Op::Open { n } => {
+                if let Some(url) = session.viewed_url(job, n) {
+                    host::open_url(&url)?;
+                }
+            }
+            Op::Url { url } => {
+                if viewer::is_web_link(&url) {
+                    host::open_url(&url)?;
+                }
+            }
+            Op::Preferences(preferences) => preferences.store(),
+        }
+        self.pump(index, &project);
+        self.post_news(index);
         Ok(())
     }
 
@@ -582,6 +697,15 @@ impl Views for GhActions {
     }
 
     fn handle(&mut self, _view: &str, event: ViewEvent, ctx: &Invocation) -> Result<(), Error> {
+        if let Some(message) = event.tab_message() {
+            return self.viewer_message(ctx, &message.key, &message.text);
+        }
+        if let Some(job) = event.tab_closed().and_then(|key| key.parse().ok()) {
+            for session in &mut self.sessions {
+                session.close(job);
+            }
+            return Ok(());
+        }
         match event {
             ViewEvent::Button(id) if id == "refresh" => self.refresh(ctx),
             ViewEvent::Button(id) if id == "open-on-github" => self.open_on_github(ctx, None),
@@ -635,13 +759,41 @@ fn runs_shown() -> u32 {
     host::setting_number("runsShown").map_or(30, |n| n.clamp(1.0, 100.0) as u32)
 }
 
-fn schedule_refresh(index: usize) {
+/// Copies a job's log or a step of it, and tells its viewer.
+fn copy(key: &str, step: Option<u32>, text: &str) {
+    let failed = if text.len() > viewer::MAX_COPIED_BYTES {
+        Some("This is too long to copy: save the log instead.".to_owned())
+    } else {
+        match host::copy_to_clipboard(text) {
+            Ok(()) => None,
+            Err(Error::Denied(_)) => Some(
+                "This plugin needs permission to use the clipboard: allow it in Settings › Plugins."
+                    .into(),
+            ),
+            Err(e) => Some(format!("Could not copy: {e}")),
+        }
+    };
+    match failed {
+        None => post_to_viewer(key, &json!({"type": "copied", "n": step})),
+        Some(why) => host::notify(NotificationLevel::Warning, "GitHub Actions", &why),
+    }
+}
+
+fn post_to_viewer(key: &str, message: &Value) {
+    if let Err(e) = host::post_tab_message(viewer::TAB, key, &message.to_string()) {
+        host::log(openidea_plugin::LogLevel::Error, &format!("log {key}: {e}"));
+    }
+}
+
+/// How often to look for something new, unless the user turned that off.
+fn refresh_ms() -> Option<u32> {
     let seconds = host::setting_number("refreshSeconds").unwrap_or(30.0);
-    if seconds > 0.0 {
-        schedule(
-            &format!("refresh:{index}"),
-            (seconds.clamp(10.0, 3600.0) * 1000.0) as u32,
-        );
+    (seconds > 0.0).then(|| (seconds.clamp(10.0, 3600.0) * 1000.0) as u32)
+}
+
+fn schedule_refresh(index: usize) {
+    if let Some(ms) = refresh_ms() {
+        schedule(&format!("refresh:{index}"), ms);
     }
 }
 

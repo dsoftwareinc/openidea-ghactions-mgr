@@ -17,6 +17,9 @@ Watch your GitHub Actions workflow runs, browse their jobs and steps, and read t
 - **Jobs of reusable workflows in groups**, each with the combined status of its jobs. *Sort by status* puts running,
   waiting and failed jobs first.
 - **Logs split by step**: select a job for its log, with the failed step open.
+- **A log viewer in the editor area**: double-click a job or step. It has the log's colors, folding, search, next and
+  previous error (<kbd>F2</kbd>, <kbd>Shift+F2</kbd>), timestamps and line wrapping. Copy a step or the whole log, or save
+  it to a file.
 - **Annotations** of a job, errors first. Click one to open the file at its line.
 - **Artifacts** of a run, with size and expiry. *Download* fetches one with your browser, signed in to GitHub.
 - **Refreshes on its own** every 30 seconds while the tool window is on screen. Finished runs are not asked for again.
@@ -39,12 +42,14 @@ What comes next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 | `project.read` | Finds the project's folder, so that `gh` can tell which repository it belongs to, and opens the files that annotations are about. |
 | `vcs.read`     | Optional. Finds the project's Git repositories and their remotes, for a tab per repository, and the current branch. Without it, only the repository of the project's folder is shown, with all its runs. |
 | `events`       | Optional. Notices a checkout, and a new clone or remote. Without it, they show up after a refresh. |
-| `storage`      | Optional. Remembers the repository you looked at last, and each repository's filter. |
+| `storage`      | Optional. Remembers the repository you looked at last, each repository's filter, and how you like to read logs. |
+| `clipboard`    | Optional. Copies a log, or a step of it, when you click *Copy* in the log viewer. |
 
 ## Limits
 
 - GitHub serves a job's log only once the job has finished. A running job shows its steps' progress.
-- The last 3 MB of a longer log are shown, and logs over 16 MB are not loaded: open those on GitHub.
+- The tool window shows the last 3 MB of a longer log, the log viewer all of it. Of logs over 16 MB only the first part
+  is loaded, and they can't be saved: open those on GitHub.
 
 ## Development
 

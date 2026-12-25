@@ -235,6 +235,34 @@ impl Ide {
     }
 }
 
+/// The log viewer of job 7.
+impl Ide {
+    fn viewer(&mut self, mut message: Value) {
+        message["repo"] = "https://github.com/o/r".into();
+        let event = ViewEvent::from_tab_message("7", message.to_string());
+        self.plugin
+            .handle(viewer::TAB, event, &self.mock.invocation())
+            .unwrap();
+    }
+
+    /// The last message of a type that its page got.
+    fn viewed(&self, kind: &str) -> Option<Value> {
+        let messages = self.mock.tab_messages();
+        messages
+            .iter()
+            .rev()
+            .filter(|(tab, key, _)| tab == viewer::TAB && key == "7")
+            .map(|(_, _, text)| serde_json::from_str::<Value>(text).unwrap())
+            .find(|m| m["type"] == kind)
+    }
+
+    /// Forgets everything, as when the IDE dropped the idle plugin.
+    fn drop_plugin(&mut self) {
+        self.plugin.projects.clear();
+        self.plugin.sessions.clear();
+    }
+}
+
 const ARTIFACTS: &str = r#"{"id":55,"name":"app-linux","size_in_bytes":2500000,"expired":false,"expires_at":null}
 {"id":56,"name":"old","size_in_bytes":10,"expired":true,"expires_at":"2026-12-01T00:00:00Z"}
 "#;
@@ -585,6 +613,219 @@ fn jobs_are_sorted_by_status_on_request() {
     assert_eq!(listed(&state)[1], "job:1:11", "the failed one is first");
     ide.send(json!({"op": "sort", "by_status": false}));
     assert_eq!(listed(&ide.state())[2], "job:1:12");
+}
+
+#[test]
+fn a_log_viewer_shows_a_job() {
+    let mut ide = Ide::loaded();
+    ide.select(1, None);
+    ide.send(json!({"op": "view", "key": "step:1:7:2"}));
+    let tabs = ide.mock.web_tabs();
+    let tab = &tabs[&("log".to_owned(), "7".to_owned())];
+    assert_eq!(
+        (tab.title.as_str(), tab.badge),
+        ("test", Some(openidea_plugin::views::TabBadge::Danger))
+    );
+    let params: Value = serde_json::from_str(tab.params.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        (&params["repo"], &params["step"]),
+        (&json!("https://github.com/o/r"), &json!(2))
+    );
+
+    let job = ide.viewed("job").unwrap();
+    assert_eq!(
+        (&job["message"], &job["loading"]),
+        (&json!("Loading the log…"), &json!(true))
+    );
+    ide.settle();
+    let job = ide.viewed("job").unwrap();
+    assert_eq!(
+        (&job["message"], &job["loaded"], &job["refresh"]),
+        (&Value::Null, &json!(true), &json!(30_000))
+    );
+    assert_eq!(job["preferences"], json!({"wrap": true, "times": false}));
+    assert_eq!(
+        (&job["steps"][0]["errors"], &job["steps"][1]["errors"]),
+        (&json!(0), &json!(1))
+    );
+
+    ide.viewer(json!({"op": "step", "n": 2, "from": 0}));
+    let step = ide.viewed("step").unwrap();
+    assert_eq!(
+        (&step["n"], &step["from"], &step["next"]),
+        (&json!(2), &json!(0), &Value::Null)
+    );
+    assert_eq!(step["lines"][1][2], "##[error]boom");
+    ide.viewer(json!({"op": "raw", "from": 0}));
+    assert_eq!(
+        ide.viewed("raw").unwrap()["text"],
+        LOG,
+        "unchanged, with its times"
+    );
+    let logs = ide
+        .gh
+        .calls()
+        .iter()
+        .filter(|c| c.contains("/logs"))
+        .count();
+    assert_eq!(logs, 1, "it is read once for all of this");
+}
+
+#[test]
+fn the_log_viewer_opens_only_pages_of_the_web() {
+    let mut ide = Ide::loaded();
+    ide.select(1, None);
+    ide.send(json!({"op": "view", "key": "job:1:7"}));
+    for url in [
+        "https://example.com/a",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "HTTPS:x",
+    ] {
+        ide.viewer(json!({"op": "url", "url": url}));
+    }
+    ide.viewer(json!({"op": "open", "n": 2}));
+    ide.viewer(json!({"op": "open", "n": null}));
+    let job = "https://github.com/o/r/actions/runs/1/job/7";
+    assert_eq!(
+        ide.mock.opened_urls(),
+        ["https://example.com/a", &format!("{job}#step:2:1"), job]
+    );
+}
+
+#[test]
+fn copying_a_log_needs_the_permission() {
+    let copy = json!({"op": "copy", "n": 2});
+    let mut ide = Ide::loaded();
+    ide.select(1, Some(7));
+    ide.viewer(copy.clone());
+    assert!(ide.said()[0].1.contains("Settings › Plugins"));
+    assert!(ide.viewed("copied").is_none());
+
+    let mut ide = Ide::with(&["project.read", "process:gh", "clipboard", "storage"]);
+    ide.draw();
+    ide.settle();
+    ide.select(1, Some(7));
+    ide.viewer(copy);
+    assert_eq!(ide.mock.clipboard().unwrap(), "Run make\n##[error]boom\n");
+    assert_eq!(ide.viewed("copied").unwrap()["n"], 2);
+    ide.viewer(json!({"op": "copy", "n": null}));
+    assert_eq!(
+        ide.mock.clipboard().unwrap(),
+        "hello\nRun make\n##[error]boom\n"
+    );
+
+    ide.viewer(json!({"op": "preferences", "wrap": false, "times": true}));
+    ide.viewer(json!({"op": "ready"}));
+    assert_eq!(
+        ide.viewed("job").unwrap()["preferences"],
+        json!({"wrap": false, "times": true})
+    );
+}
+
+/// A tab outlives the plugin, and the listed runs.
+#[test]
+fn a_log_viewer_goes_on_after_the_plugin_was_dropped() {
+    let mut ide = Ide::loaded();
+    ide.select(1, None);
+    ide.send(json!({"op": "view", "key": "job:1:7"}));
+    ide.settle();
+    ide.gh.set(
+        "actions/runs?",
+        Ok(run(2, "in_progress", "", "2026-12-19T10:05:00Z")),
+    );
+    ide.gh
+        .set("actions/jobs/7 --jq", Ok(job("completed", "failure")));
+    ide.drop_plugin();
+    ide.gh.calls();
+
+    // The first one comes before `gh` said which repository this is.
+    let ready = json!({"op": "ready"});
+    ide.viewer(ready.clone());
+    ide.settle();
+    ide.viewer(ready);
+    ide.settle();
+    let state = ide.viewed("job").unwrap();
+    assert_eq!(
+        (&state["title"], &state["loaded"]),
+        (&json!("test"), &json!(true))
+    );
+
+    // Its log is dropped to make room for others: asking for a step loads it again.
+    ide.plugin.sessions[0].forget_logs();
+    let messages = ide.mock.tab_messages().len();
+    let step = json!({"op": "step", "n": 1, "from": 0});
+    ide.viewer(step.clone());
+    ide.settle();
+    let told = &ide.mock.tab_messages()[messages..];
+    assert!(told.iter().all(|(_, _, m)| !m.contains(r#""type":"step""#)));
+    assert_eq!(ide.viewed("job").unwrap()["loaded"], true);
+    ide.viewer(step);
+    assert_eq!(ide.viewed("step").unwrap()["lines"][0][2], "hello");
+}
+
+#[test]
+fn a_log_viewer_waits_for_the_job_to_finish() {
+    let mut ide = Ide::loaded();
+    ide.gh.set("runs/2/jobs", Ok(job("in_progress", "")));
+    ide.gh
+        .set("actions/jobs/7 --jq", Ok(job("in_progress", "")));
+    ide.select(2, None);
+    ide.send(json!({"op": "view", "key": "job:2:7"}));
+    let state = ide.viewed("job").unwrap();
+    assert!(
+        state["message"]
+            .as_str()
+            .unwrap()
+            .contains("when the job finishes")
+    );
+    assert_eq!(
+        (&state["loading"], &state["completed"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(state["steps"][1]["title"], "Run make");
+    ide.viewer(json!({"op": "look"}));
+    ide.settle();
+    assert!(!ide.gh.calls().iter().any(|c| c.contains("/logs")));
+
+    ide.gh
+        .set("actions/jobs/7 --jq", Ok(job("completed", "success")));
+    ide.viewer(json!({"op": "look"}));
+    ide.settle();
+    assert_eq!(ide.viewed("job").unwrap()["loaded"], true);
+    let tabs = ide.mock.web_tabs();
+    let tab = tabs.values().next().unwrap();
+    assert_eq!(tab.badge, Some(openidea_plugin::views::TabBadge::Success));
+    ide.gh.calls();
+    ide.viewer(json!({"op": "look"}));
+    assert!(ide.gh.calls().is_empty(), "a finished job doesn't change");
+}
+
+#[test]
+fn a_log_viewer_says_why_there_is_no_log_and_tries_again() {
+    let mut ide = Ide::loaded();
+    ide.gh.set("jobs/7/logs", Err("gh: Gone (HTTP 410)".into()));
+    ide.select(1, None);
+    ide.send(json!({"op": "view", "key": "job:1:7"}));
+    ide.settle();
+    let state = ide.viewed("job").unwrap();
+    assert!(state["message"].as_str().unwrap().contains("expired"));
+    assert_eq!(
+        (&state["failed"], &state["loaded"]),
+        (&json!(true), &json!(false))
+    );
+    ide.gh.set("jobs/7/logs", Ok(LOG.into()));
+    ide.viewer(json!({"op": "again"}));
+    ide.settle();
+    assert_eq!(ide.viewed("job").unwrap()["loaded"], true);
+
+    let closed = ViewEvent::from_tab_closed("7");
+    ide.plugin
+        .handle(viewer::TAB, closed, &ide.mock.invocation())
+        .unwrap();
+    let messages = ide.mock.tab_messages().len();
+    ide.refresh();
+    assert_eq!(ide.mock.tab_messages().len(), messages);
 }
 
 #[test]
@@ -1277,6 +1518,39 @@ fn live() {
         );
     }
     assert_eq!(log["steps"][0]["title"], "Set up job");
+
+    // As after the plugin was dropped: the job isn't known, and is asked for by itself.
+    let address = ide.state()["repo"].clone();
+    ide.plugin.sessions[0].forget_logs();
+    let id = job["id"].to_string();
+    for op in [
+        json!({"op": "look"}),
+        json!({"op": "step", "n": 1, "from": 0}),
+    ] {
+        let mut message = op;
+        message["repo"] = address.clone();
+        let event = ViewEvent::from_tab_message(id.clone(), message.to_string());
+        let ctx = ide.mock.invocation();
+        ide.plugin.handle(viewer::TAB, event, &ctx).unwrap();
+        ide.settle();
+    }
+    let request = Request::Job {
+        job: job["id"].as_u64().unwrap(),
+    };
+    let args = request.args(ide.plugin.sessions[0].repo());
+    let answer = std::process::Command::new("gh")
+        .args(args)
+        .output()
+        .unwrap();
+    let alone: model::Job = serde_json::from_slice(&answer.stdout).unwrap();
+    assert!(alone.completed() && !alone.steps.is_empty());
+    let messages = ide.mock.tab_messages();
+    let step = messages
+        .iter()
+        .rev()
+        .find(|(_, _, m)| m.contains(r#""type":"step""#));
+    let step: Value = serde_json::from_str(&step.expect("a step").2).unwrap();
+    assert!(step["lines"][0][0].is_i64(), "{}", step["lines"][0]);
 
     let everything = ide.state()["runs"].as_array().unwrap().len();
     for field in ["workflow", "branch", "actor"] {
