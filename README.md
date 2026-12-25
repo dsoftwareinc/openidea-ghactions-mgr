@@ -1,5 +1,7 @@
 # GitHub Actions Manager for OpenIDEA
 
+[![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fdsoftwareinc%2Fopenidea-ghactions-mgr%2Fbadges%2Fdownloads.json)](https://github.com/dsoftwareinc/openidea-ghactions-mgr/releases)
+
 Watch your GitHub Actions workflow runs, browse their jobs and steps, and read their logs without leaving
 [OpenIDEA](https://openidea.sh). The sibling of
 [GitHub Actions Manager for JetBrains IDEs](https://github.com/dsoftwareinc/ghactions-manager).

@@ -1,0 +1,36 @@
+name: Count downloads
+# For the README's badge. The numbers are on the branch "badges", which has nothing else.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: downloads
+jobs:
+  count:
+    if: github.repository == 'dsoftwareinc/openidea-ghactions-mgr'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the last counts
+        run: |
+          if [ -n "$(git ls-remote --heads origin badges)" ]; then
+            git fetch --depth 1 origin badges
+            git worktree add -B badges "$RUNNER_TEMP/badges" FETCH_HEAD
+          else
+            git worktree add --orphan -b badges "$RUNNER_TEMP/badges"
+          fi
+      - name: Count
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/count-downloads.sh "$RUNNER_TEMP/badges"
+      - name: Store the counts
+        run: |
+          cd "$RUNNER_TEMP/badges"
+          git add counts.json downloads.json
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update the download counts"
+          git push origin badges
