@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use serde_json::{Value, json};
 
 use crate::filter::{Choice, Field, Filter, Head, Query, Workflow};
-use crate::gh::{Action, Download, Request, Running};
+use crate::gh::{self, Action, Download, Request, Running};
 use crate::joblog::JobLog;
 use crate::jobs::{self, Item, Row};
 use crate::model::{Annotation, Artifact, Job, Millis, Repo, Run, State, Step, ago, parse_time};
@@ -499,7 +499,13 @@ impl Session {
                 self.annotations.insert(job, annotations);
                 false
             }
-            Request::Log { job } => {
+            Request::Log { job, old_gh: false }
+                if answer.as_ref().is_err_and(|e| gh::is_old_gh(e)) =>
+            {
+                self.request(Request::Log { job, old_gh: true });
+                false
+            }
+            Request::Log { job, .. } => {
                 if let Some(of) = self.finished_job(job) {
                     let log = answer.map(|raw| JobLog::parse(raw, of, cut));
                     self.logs.push_back((job, log));
@@ -631,7 +637,10 @@ impl Session {
             return;
         }
         if self.log(id).is_none() {
-            self.request(Request::Log { job: id });
+            self.request(Request::Log {
+                job: id,
+                old_gh: false,
+            });
         }
         if !self.annotations.contains_key(&id) {
             self.request(Request::Annotations { job: id });
@@ -766,7 +775,10 @@ impl Session {
         match &viewed.job {
             None if viewed.error.is_none() => self.request(Request::Job { job: id }),
             Some(job) if job.completed() && self.log(id).is_none() => {
-                self.request(Request::Log { job: id });
+                self.request(Request::Log {
+                    job: id,
+                    old_gh: false,
+                });
             }
             _ => {}
         }

@@ -17,6 +17,10 @@
 - The details of a job have its runner group, attempt, branch and commit, and those of a run its number of artifacts.
   Times are in your time zone, with their age
 
+### 🐛 Bug fixes
+
+- Job logs load again with `gh` 2.97.0 and later, which refused to print logs with colors (#1)
+
 ### 🧰 Maintenance
 
 - The plugin's page in the marketplace has an overview, with a link to sponsor its development

@@ -22,6 +22,9 @@ const JOB_FIELDS: &str = "{id, name, status, conclusion, created_at, started_at,
 
 const WORKFLOW_FIELDS: &str = ".workflows[] | {id, name}";
 
+/// Since 2.97.0, `gh api` refuses to print a log with colors without it. Older ones don't know it.
+const ALLOW_ESCAPES: &str = "--allow-escape-sequences";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// Which repository a clone belongs to.
@@ -51,6 +54,8 @@ pub enum Request {
     },
     Log {
         job: u64,
+        /// For a `gh` that turned out not to know [`ALLOW_ESCAPES`].
+        old_gh: bool,
     },
     /// One job, for a log viewer that is open longer than its run is listed.
     Job {
@@ -68,7 +73,7 @@ impl Request {
             (Self::Jobs { run: a, .. }, Self::Jobs { run: b, .. }) => a == b,
             (Self::Artifacts { run: a, .. }, Self::Artifacts { run: b, .. }) => a == b,
             (Self::Annotations { job: a }, Self::Annotations { job: b })
-            | (Self::Log { job: a }, Self::Log { job: b })
+            | (Self::Log { job: a, .. }, Self::Log { job: b, .. })
             | (Self::Job { job: a }, Self::Job { job: b }) => a == b,
             _ => false,
         }
@@ -116,7 +121,13 @@ impl Request {
                 format!("check-runs/{job}/annotations?per_page=100"),
                 ANNOTATION_FIELDS,
             ),
-            Self::Log { job } => api(format!("actions/jobs/{job}/logs")),
+            Self::Log { job, old_gh } => {
+                let mut args = api(format!("actions/jobs/{job}/logs"));
+                if !old_gh {
+                    args.push(ALLOW_ESCAPES.into());
+                }
+                args
+            }
             Self::Job { job } => filtered(format!("actions/jobs/{job}"), JOB_FIELDS),
         }
     }
@@ -458,6 +469,11 @@ pub fn host_error(e: &Error) -> String {
     }
 }
 
+/// Whether `gh` failed because it is too old to know [`ALLOW_ESCAPES`]. It says so before it asks GitHub anything.
+pub fn is_old_gh(error: &str) -> bool {
+    error.contains("unknown flag") && error.contains(ALLOW_ESCAPES)
+}
+
 /// What `gh` printed when it failed, and what to do about it.
 fn gh_error(stderr: &str) -> String {
     known_error(stderr).unwrap_or_else(|| match stderr.trim() {
@@ -503,12 +519,17 @@ mod tests {
             ["repo", "view", "--json", "nameWithOwner,url"]
         );
         assert_eq!(
-            Request::Log { job: 5 }.args(Some(&repo)),
+            Request::Log {
+                job: 5,
+                old_gh: false
+            }
+            .args(Some(&repo)),
             [
                 "api",
                 "--hostname",
                 "ghe.example.com",
-                "repos/o/r/actions/jobs/5/logs"
+                "repos/o/r/actions/jobs/5/logs",
+                "--allow-escape-sequences"
             ]
         );
         assert_eq!(
@@ -707,7 +728,11 @@ mod tests {
             let mut running = Running::new(request, Box::new(TooLong(false)), 0);
             (running.poll(0).unwrap(), running.cut)
         };
-        assert_eq!(ended(Request::Log { job: 1 }), (Ok("start".into()), true));
+        let log = Request::Log {
+            job: 1,
+            old_gh: false,
+        };
+        assert_eq!(ended(log), (Ok("start".into()), true));
         assert!(
             ended(Request::Repo).0.is_err(),
             "half an answer is of no use"
