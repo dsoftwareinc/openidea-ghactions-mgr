@@ -18,11 +18,11 @@ required = ["process:gh", "project.read"]
 optional = ["vcs.read", "events", "storage", "clipboard"]
 
 [capabilities.reasons]
-"process:gh" = "Reads workflow runs, jobs and logs from GitHub with your existing gh sign-in."
+"process:gh" = "Reads workflow runs, jobs and logs from GitHub with your existing gh sign-in, and downloads an artifact into the folder you pick."
 "project.read" = "Finds the project's folder, so gh can tell which repository it belongs to, and opens the files that annotations are about."
 "vcs.read" = "Finds the project's Git repositories and their remotes, for a tab per repository, and the branch that is checked out, to list its runs."
 "events" = "Notices a checkout, and a new clone or remote."
-"storage" = "Remembers the repository you looked at last, each repository's filter, and how you like to read logs."
+"storage" = "Remembers the repository you looked at last, each repository's filter, the folder of your last download, and how you like to read logs."
 "clipboard" = "Copies a log, or a step of it, when you click Copy in the log viewer."
 
 [contributes.settings]

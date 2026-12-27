@@ -10,7 +10,7 @@ OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
 |---|---|---|
 | 0.1.0 | Released 2026-12-23 | Phase 1 |
 | 0.2.0 | Released 2026-12-23 | The first part of phase 2 |
-| Next | Unreleased, on `main` | More of phase 2: jobs in groups, and the log viewer. Groundwork for phases 3 and 5, which nothing in the plugin uses yet, and an overview for the marketplace |
+| Next | Unreleased, on `main` | More of phase 2: jobs in groups, more details, and the log viewer. Of phase 3, downloading artifacts. Groundwork for phases 3 and 5, which nothing in the plugin uses yet, and an overview for the marketplace |
 
 ## Differences that shape the plan
 
@@ -43,21 +43,24 @@ Unreleased:
 - Jobs sorted by status on request
 - A log viewer in the editor area (`webTabs`), beside the *Log* tab: colors, folding, search, next error, timestamps,
   copying, and saving the full log
+- More details of a job (runner group, attempt, branch and commit) and of a run (number of artifacts), and local times
 
 Still to do:
 
 | Feature | How | Notes |
 |---|---|---|
 | Older runs | A “Load more” item at the end of the list; `page=` | Until then, the setting for the number of runs goes up to 100 |
-| More details of a job: runner group, attempt, branch and commit | More fields in the jobs request | |
 
-## Phase 3: act on runs (groundwork unreleased, 0.3)
+## Phase 3: act on runs (downloading artifacts and groundwork unreleased, 0.3)
 
 Most go in the right-click menus of the page's runs and jobs, confirmed with `host::confirm` when they can't be undone.
 The readme's “read-only” statement about `process:gh` changes with this phase.
 
 Unreleased: requests that change something on GitHub can be sent. They go ahead of the others and are never retried, the
 user is told how they went, and the runs are read again after them. No feature uses this yet.
+
+Artifacts can be downloaded into a folder, with `pick_directory` and `gh run download`. It can be cancelled in the list of
+artifacts: a task of the IDE ends with the call that began it.
 
 Still to do:
 
@@ -69,7 +72,6 @@ Still to do:
 | Disable and enable a workflow | `PUT workflows/{id}/disable`, `enable` |
 | Dispatch a workflow with inputs, on a branch or tag | A `dialogs` page with a control per input type; `POST workflows/{id}/dispatches`; last values in `storage`. Needs a YAML parser for the inputs |
 | Approve or reject deployments | `runs/{id}/pending_deployments`; `pick_many`, then a comment with `input` |
-| Artifacts: download into a folder (0.2.0 lists them, and downloads with the browser) | `pick_directory`, then `gh run download` in a task with cancel |
 
 ## Phase 4: stay informed (0.4)
 

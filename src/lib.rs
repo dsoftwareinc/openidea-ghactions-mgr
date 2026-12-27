@@ -23,7 +23,9 @@ use openidea_plugin::{
 };
 
 use filter::{Filter, Head};
-use gh::{Action, HostSpawner, Outcome, Request, Running, Spawner, host_error};
+use gh::{
+    Action, Download, Downloaded, HostSpawner, Outcome, Request, Running, Spawner, host_error,
+};
 use model::{Millis, Repo};
 use repos::Found;
 use serde_json::{Value, json};
@@ -38,6 +40,10 @@ const POLL_LOST_MS: Millis = 5_000;
 const AGAIN_MS: u32 = 3_000;
 /// The IDE lets a plugin keep 8 processes running.
 const MAX_PROCESSES: usize = 6;
+/// The other two. They may take long, so they don't take the place of requests.
+const MAX_DOWNLOADS: usize = 2;
+/// Where the folder of the last download is stored.
+const DOWNLOADS_KEY: &str = "downloads";
 
 pub struct GhActions {
     spawner: Box<dyn Spawner>,
@@ -248,6 +254,7 @@ impl GhActions {
                 }
             }
         }
+        self.pump_downloads(index, project);
         // Setting a timer again replaces it: drawing often must not put it off. One that is overdue was lost, as a
         // timer ends with the window that set it.
         let session = &mut self.sessions[index];
@@ -302,6 +309,116 @@ impl GhActions {
         }
     }
 
+    fn pump_downloads(&mut self, index: usize, project: &Project) {
+        while self
+            .sessions
+            .iter()
+            .map(|s| s.downloading.len())
+            .sum::<usize>()
+            < MAX_DOWNLOADS
+            && let session = &mut self.sessions[index]
+            && let Some(repo) = session.repo().cloned()
+            && let Some(download) = session.waiting.pop_front()
+        {
+            match self
+                .spawner
+                .spawn(&download.args(&repo), None, None, project)
+            {
+                Ok(proc) => session
+                    .downloading
+                    .push(Running::new(download, proc, now())),
+                Err(e) => not_downloaded(&download, &host_error(&e), false),
+            }
+        }
+    }
+
+    /// Downloads an artifact into a folder that the user picks. That is the confirmation.
+    fn download(
+        &mut self,
+        index: usize,
+        project: &Project,
+        run: u64,
+        id: u64,
+    ) -> Result<(), Error> {
+        let session = &mut self.sessions[index];
+        let Some((artifact, number)) = session.artifact(run, id) else {
+            return Ok(());
+        };
+        let name = &artifact.name;
+        let refuse = |why: &str| {
+            host::notify(NotificationLevel::Error, "GitHub Actions", why);
+            Ok(())
+        };
+        if session.is_downloading(id) {
+            let already = format!("Already downloading {name}.");
+            host::notify(NotificationLevel::Info, "GitHub Actions", &already);
+            return Ok(());
+        }
+        if let Some(expired) = artifact.expired(now()) {
+            return refuse(&format!("{name} {expired}."));
+        }
+        if !artifact.has_plain_name() {
+            return refuse(&format!(
+                "Could not download {name}: no folder can have that name."
+            ));
+        }
+        // Without the permission, the IDE picks where to start.
+        let last = host::storage::get(DOWNLOADS_KEY).ok().flatten();
+        let Some(folder) = host::pick_directory(&format!("Download {name} Into"), last.as_deref())?
+        else {
+            return Ok(());
+        };
+        if folder.starts_with('/') != session.root.starts_with('/') {
+            return refuse(&format!(
+                "Could not download {name}: the project is on a remote machine, which has no folder {folder}."
+            ));
+        }
+        let _ = host::storage::set(DOWNLOADS_KEY, &folder);
+        let download = Download::new(artifact, run, number, folder);
+        session.waiting.push_back(download);
+        self.pump(index, project);
+        host::refresh_view(VIEW);
+        Ok(())
+    }
+
+    fn cancel_download(&mut self, index: usize, project: &Project, artifact: u64) {
+        if let Some((download, started)) = self.sessions[index].cancel_download(artifact) {
+            let mut text = format!("Cancelled the download of {}.", download.name);
+            if started {
+                text += &part_of(&download);
+            }
+            host::notify(NotificationLevel::Info, "GitHub Actions", &text);
+        }
+        self.pump(index, project);
+        host::refresh_view(VIEW);
+    }
+
+    /// Looks which downloads ended. True if one did.
+    fn poll_downloads(&mut self, index: usize) -> bool {
+        let session = &mut self.sessions[index];
+        let mut ended = false;
+        for mut running in std::mem::take(&mut session.downloading) {
+            let Some(outcome) = running.poll(now()) else {
+                session.downloading.push(running);
+                continue;
+            };
+            ended = true;
+            let mut download = running.request;
+            match outcome {
+                Downloaded::Done => {
+                    let text = format!("Downloaded {} to {}", download.name, download.target());
+                    host::notify(NotificationLevel::Info, "GitHub Actions", &text);
+                }
+                Downloaded::Taken if download.rename() => session.waiting.push_front(download),
+                Downloaded::Taken => {
+                    not_downloaded(&download, "too many folders have its name", false);
+                }
+                Downloaded::Failed { why, part } => not_downloaded(&download, &why, part),
+            }
+        }
+        ended
+    }
+
     /// Reads the answers that came in.
     fn poll(&mut self, index: usize, project: &Project) {
         let session = &mut self.sessions[index];
@@ -326,6 +443,7 @@ impl GhActions {
                 }
             }
         }
+        answered |= self.poll_downloads(index);
         if self.is_shown(index) {
             if refreshed {
                 schedule_refresh(index);
@@ -435,6 +553,17 @@ impl GhActions {
             page::Message::Open { key } => {
                 let key = Key::parse(&key).ok_or(Error::Invalid(key))?;
                 return self.open_on_github(ctx, Some(key));
+            }
+            page::Message::Download { key } => {
+                if let Some(Key::Artifact(run, artifact)) = Key::parse(&key) {
+                    return self.download(index, &project, run, artifact);
+                }
+            }
+            page::Message::Cancel { key } => {
+                if let Some(Key::Artifact(_, artifact)) = Key::parse(&key) {
+                    self.cancel_download(index, &project, artifact);
+                }
+                return Ok(());
             }
             page::Message::Annotation { index } => {
                 let Some((path, line)) = session.annotation(index) else {
@@ -777,6 +906,23 @@ fn copy(key: &str, step: Option<u32>, text: &str) {
         None => post_to_viewer(key, &json!({"type": "copied", "n": step})),
         Some(why) => host::notify(NotificationLevel::Warning, "GitHub Actions", &why),
     }
+}
+
+fn not_downloaded(download: &Download, why: &str, part: bool) {
+    let mut text = format!(
+        "Could not download {}: {}.",
+        download.name,
+        why.trim_end_matches('.')
+    );
+    if part {
+        text += &part_of(download);
+    }
+    host::notify(NotificationLevel::Error, "GitHub Actions", &text);
+}
+
+/// The plugin may not delete what `gh` wrote.
+fn part_of(download: &Download) -> String {
+    format!(" A part of it may be in {}.", download.target())
 }
 
 fn post_to_viewer(key: &str, message: &Value) {

@@ -76,6 +76,14 @@ pub enum Message {
     Open {
         key: String,
     },
+    /// Download an artifact into a folder that the user picks.
+    Download {
+        key: String,
+    },
+    /// Stop downloading an artifact.
+    Cancel {
+        key: String,
+    },
     /// Open the file that an annotation of the selected job is about.
     Annotation {
         index: usize,

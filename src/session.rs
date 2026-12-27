@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, VecDeque};
 use serde_json::{Value, json};
 
 use crate::filter::{Choice, Field, Filter, Head, Query, Workflow};
-use crate::gh::{Action, Request, Running};
+use crate::gh::{Action, Download, Request, Running};
 use crate::joblog::JobLog;
 use crate::jobs::{self, Item, Row};
-use crate::model::{Annotation, Artifact, Job, Millis, Repo, Run, State, Step, ago};
+use crate::model::{Annotation, Artifact, Job, Millis, Repo, Run, State, Step, ago, parse_time};
 use crate::repos::{self, Found};
 use crate::viewer::Preferences;
 
@@ -140,6 +140,9 @@ pub struct Session {
     /// Changes to send, ahead of the `queue`.
     pub actions: VecDeque<Action>,
     pub acting: Vec<Running<Action>>,
+    /// Artifacts to download, once others are done.
+    pub waiting: VecDeque<Download>,
+    pub downloading: Vec<Running<Download>>,
     /// The runs that were changed, until they were looked at for the second time.
     changed: Vec<u64>,
     /// When the timer that reads the answers fires, while one is set.
@@ -180,6 +183,8 @@ impl Session {
             running: Vec::new(),
             actions: VecDeque::new(),
             acting: Vec::new(),
+            waiting: VecDeque::new(),
+            downloading: Vec::new(),
             changed: Vec::new(),
             poll_due: None,
             drawn: false,
@@ -227,6 +232,34 @@ impl Session {
             || !self.running.is_empty()
             || !self.actions.is_empty()
             || !self.acting.is_empty()
+            || !self.waiting.is_empty()
+            || !self.downloading.is_empty()
+    }
+
+    /// An artifact, with its run's number.
+    pub fn artifact(&self, run: u64, id: u64) -> Option<(&Artifact, u64)> {
+        let artifacts = self.artifacts.get(&run)?.items.as_ref().ok()?;
+        let artifact = artifacts.iter().find(|a| a.id == id)?;
+        Some((artifact, self.find_run(run)?.run_number))
+    }
+
+    /// The artifact is being downloaded, or will be.
+    pub fn is_downloading(&self, artifact: u64) -> bool {
+        let downloading = self.downloading.iter().map(|r| &r.request);
+        self.waiting
+            .iter()
+            .chain(downloading)
+            .any(|d| d.artifact == artifact)
+    }
+
+    /// Ends a download, and tells whether it had started. Dropping its process ends that.
+    pub fn cancel_download(&mut self, artifact: u64) -> Option<(Download, bool)> {
+        if let Some(at) = self.waiting.iter().position(|d| d.artifact == artifact) {
+            return Some((self.waiting.remove(at)?, false));
+        }
+        let mut downloading = self.downloading.iter();
+        let at = downloading.position(|r| r.request.artifact == artifact)?;
+        Some((self.downloading.remove(at).request, true))
     }
 
     /// Queues a change. False if the same one is still under way.
@@ -864,9 +897,10 @@ impl Session {
                     "title": a.name,
                     "icon": "artifact",
                     "detail": a.detail(now),
-                    "expired": a.expired,
+                    "expired": a.expired(now).is_some(),
+                    "downloading": self.is_downloading(a.id),
                 })),
-                "info": run_info(run, now),
+                "info": run_info(run, self.artifacts.get(&run.id).and_then(|a| Some(a.items.as_ref().ok()?.len())), now),
             })),
             "group": run.zip(group).map(|(run, (path, group))| json!({
                 "key": Key::Group(run.id, path.clone()).to_string(),
@@ -1067,41 +1101,60 @@ fn dotted<const N: usize>(parts: [Option<String>; N]) -> String {
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-fn run_info(run: &Run, now: Millis) -> Value {
+/// `artifacts`: how many there are, once that is known.
+fn run_info(run: &Run, artifacts: Option<usize>, now: Millis) -> Value {
     info(&[
-        ("Title", Some(run.display_title.clone())),
-        ("Workflow", run.name.clone()),
-        ("Number", Some(format!("#{}", run.run_number))),
-        ("Attempt", run.run_attempt.map(|a| a.to_string())),
-        ("Status", Some(run.state().label().into())),
-        ("Branch", run.head_branch.clone()),
-        ("Commit", Some(run.head_sha.clone())),
-        ("Event", Some(run.event.clone())),
-        ("Actor", run.actor.clone()),
-        ("Started", run.run_started_at.clone()),
-        ("Duration", run.duration(now)),
-        ("Page", Some(run.html_url.clone())),
+        ("Title", text(&run.display_title)),
+        ("Workflow", run.name.as_deref().and_then(text)),
+        ("Number", text(&format!("#{}", run.run_number))),
+        ("Attempt", number(run.run_attempt)),
+        ("Status", text(run.state().label())),
+        ("Branch", run.head_branch.as_deref().and_then(text)),
+        ("Commit", text(&run.head_sha)),
+        ("Event", text(&run.event)),
+        ("Actor", run.actor.as_deref().and_then(text)),
+        ("Started", time(run.run_started_at.as_deref(), now)),
+        ("Duration", run.duration(now).map(Value::from)),
+        ("Artifacts", artifacts.map(|n| n.to_string().into())),
+        ("Page", text(&run.html_url)),
     ])
 }
 
 fn job_info(job: &Job, now: Millis) -> Value {
     info(&[
-        ("Job", Some(job.name.clone())),
-        ("Status", Some(job.state().label().into())),
-        ("Runner", job.runner_name.clone().filter(|r| !r.is_empty())),
+        ("Job", text(&job.name)),
+        ("Status", text(job.state().label())),
+        ("Runner", job.runner_name.as_deref().and_then(text)),
         (
-            "Labels",
-            (!job.labels.is_empty()).then(|| job.labels.join(", ")),
+            "Runner group",
+            job.runner_group_name.as_deref().and_then(text),
         ),
-        ("Started", job.started_at.clone()),
-        ("Completed", job.completed_at.clone()),
-        ("Duration", job.duration(now)),
-        ("Page", job.html_url.clone()),
+        ("Labels", text(&job.labels.join(", "))),
+        ("Attempt", number(job.run_attempt)),
+        ("Commit", job.commit().map(Value::from)),
+        ("Started", time(job.started_at.as_deref(), now)),
+        ("Completed", time(job.completed_at.as_deref(), now)),
+        ("Duration", job.duration(now).map(Value::from)),
+        ("Page", job.html_url.as_deref().and_then(text)),
     ])
 }
 
+fn text(text: &str) -> Option<Value> {
+    (!text.is_empty()).then(|| text.into())
+}
+
+fn number(number: Option<u64>) -> Option<Value> {
+    number.map(|n| n.to_string().into())
+}
+
+/// A time and its age. The page knows the user's time zone, which the plugin doesn't.
+fn time(time: Option<&str>, now: Millis) -> Option<Value> {
+    let time = time?;
+    Some(json!({"time": parse_time(time)?, "ago": ago(time, now)}))
+}
+
 /// The rows that have a value.
-fn info(rows: &[(&str, Option<String>)]) -> Value {
+fn info(rows: &[(&str, Option<Value>)]) -> Value {
     rows.iter()
         .filter_map(|(name, value)| Some(json!([name, value.as_ref()?])))
         .collect()

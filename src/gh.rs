@@ -6,7 +6,7 @@ use openidea_plugin::host::{self, Child, Chunk, Command, ProcessOptions, Project
 use serde_json::Value;
 
 use crate::filter::{Field, Query};
-use crate::model::{Millis, Repo};
+use crate::model::{Artifact, Millis, Repo};
 
 /// The largest log read. The IDE gives a plugin 256 MiB of memory in all.
 const MAX_OUTPUT_BYTES: u32 = 16 << 20;
@@ -18,7 +18,7 @@ const RUN_FIELDS: &str = ".workflow_runs[] | {id, name, display_title, status, c
 const ARTIFACT_FIELDS: &str = ".artifacts[] | {id, name, size_in_bytes, expired, expires_at}";
 const ANNOTATION_FIELDS: &str = ".[] | {annotation_level, title, message, path, start_line}";
 const JOB_FIELDS: &str = "{id, name, status, conclusion, created_at, started_at, completed_at, html_url, \
-     runner_name, labels, steps: [(.steps // [])[] | {number, name, status, conclusion, started_at, completed_at}]}";
+     runner_name, runner_group_name, run_attempt, head_branch, head_sha, labels, steps: [(.steps // [])[] | {number, name, status, conclusion, started_at, completed_at}]}";
 
 const WORKFLOW_FIELDS: &str = ".workflows[] | {id, name}";
 
@@ -163,6 +163,77 @@ impl Action {
     }
 }
 
+/// An artifact to unpack into a new folder.
+#[derive(Clone, Debug)]
+pub struct Download {
+    pub artifact: u64,
+    pub name: String,
+    run: u64,
+    run_number: u64,
+    /// The folder that the user picked.
+    folder: String,
+    /// How many names were taken already.
+    taken: u32,
+}
+
+impl Download {
+    pub fn new(artifact: &Artifact, run: u64, run_number: u64, folder: String) -> Self {
+        Self {
+            artifact: artifact.id,
+            name: artifact.name.clone(),
+            run,
+            run_number,
+            folder,
+            taken: 0,
+        }
+    }
+
+    /// Where the files go. `gh` never replaces a file, but it adds to a folder that is there. With the run's number in
+    /// its name, that isn't one with the same artifact of another run.
+    pub fn target(&self) -> String {
+        let separator = if self.folder.starts_with('/') {
+            '/'
+        } else {
+            '\\'
+        };
+        let folder = self.folder.trim_end_matches(separator);
+        let mut target = format!("{folder}{separator}{}-{}", self.name, self.run_number);
+        if self.taken > 0 {
+            target += &format!("_{}", self.taken);
+        }
+        target
+    }
+
+    /// Goes on to the next name. False after too many.
+    pub fn rename(&mut self) -> bool {
+        self.taken += 1;
+        self.taken < 50
+    }
+
+    pub fn args(&self, repo: &Repo) -> Vec<String> {
+        let repo = format!("{}/{}", repo.host(), repo.name);
+        let (run, target) = (self.run.to_string(), self.target());
+        [
+            "run", "download", &run, "--repo", &repo, "--name", &self.name, "--dir", &target,
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+}
+
+/// How a [`Download`] went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Downloaded {
+    Done,
+    /// The files are there already.
+    Taken,
+    Failed {
+        why: String,
+        /// Some files may have been written.
+        part: bool,
+    },
+}
+
 /// How an [`Action`] went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -257,7 +328,7 @@ impl<T> Running<T> {
 
     /// Reads what `gh` printed so far. Only when there is nothing more to read does the time count: nothing is polled
     /// while a prompt is open, so what ended long ago may look too slow.
-    fn read(&mut self, now: Millis) -> Option<End> {
+    fn read(&mut self, now: Millis, limit: Millis) -> Option<End> {
         loop {
             let chunk = match self.proc.poll() {
                 Ok(chunk) => chunk,
@@ -269,7 +340,7 @@ impl<T> Running<T> {
             match chunk.status {
                 Some(status) => return Some(End::Exit { ok: status == 0 }),
                 None if !quiet => {}
-                None if now - self.started > TIMEOUT_MS => return Some(End::TimedOut),
+                None if now - self.started > limit => return Some(End::TimedOut),
                 None => return None,
             }
         }
@@ -279,7 +350,7 @@ impl<T> Running<T> {
 impl Running<Request> {
     /// The whole output of `gh`, or why it failed, once it ended.
     pub fn poll(&mut self, now: Millis) -> Option<Result<String, String>> {
-        Some(match self.read(now)? {
+        Some(match self.read(now, TIMEOUT_MS)? {
             End::Exit { ok: true } => Ok(std::mem::take(&mut self.stdout)),
             End::Exit { ok: false } => Err(gh_error(&self.stderr)),
             End::TimedOut => Err("gh took too long to answer.".into()),
@@ -299,12 +370,51 @@ impl Running<Request> {
 impl Running<Action> {
     /// How it went, once `gh` ended.
     pub fn poll(&mut self, now: Millis) -> Option<Outcome> {
-        Some(match self.read(now)? {
+        Some(match self.read(now, TIMEOUT_MS)? {
             End::Exit { ok: true } => Outcome::Done,
             End::Exit { ok: false } => failure(&self.stdout, &self.stderr),
             End::TimedOut | End::Lost(_) => Outcome::Unknown,
         })
     }
+}
+
+impl Running<Download> {
+    /// How it went, once `gh` ended. It may take as long as it needs: the user can cancel it.
+    pub fn poll(&mut self, now: Millis) -> Option<Downloaded> {
+        Some(match self.read(now, Millis::MAX)? {
+            End::Exit { ok: true } => Downloaded::Done,
+            End::Exit { ok: false } => not_downloaded(&self.stderr),
+            End::TimedOut => Downloaded::Failed {
+                why: "gh took too long".into(),
+                part: true,
+            },
+            End::Lost(e) => Downloaded::Failed {
+                why: host_error(&e),
+                part: true,
+            },
+        })
+    }
+}
+
+fn not_downloaded(stderr: &str) -> Downloaded {
+    let says = |s: &str| stderr.contains(s);
+    let part = says("error extracting");
+    // Its folder's name may also be that of a file.
+    if part && (says("file exists") || says("not a directory")) {
+        return Downloaded::Taken;
+    }
+    let gone = ["no artifact matches", "no valid artifacts", "HTTP 410"];
+    let why = if gone.into_iter().any(says) {
+        "it expired or was deleted on GitHub".into()
+    } else {
+        let why = gh_error(stderr);
+        // `error downloading NAME: ` says nothing new.
+        let inner = why
+            .strip_prefix("error downloading ")
+            .and_then(|rest| rest.split_once(": "));
+        inner.map_or(why.as_str(), |(_, why)| why).to_owned()
+    };
+    Downloaded::Failed { why, part }
 }
 
 /// Why an action failed: `gh` prints GitHub's answer on standard output, and `gh: MESSAGE (HTTP 403)` on standard error.
@@ -467,6 +577,31 @@ mod tests {
                 .unwrap_err()
                 .contains("too long")
         );
+    }
+
+    #[test]
+    fn a_download_may_take_long() {
+        let artifact = Artifact {
+            id: 1,
+            name: "a".into(),
+            ..Artifact::default()
+        };
+        let download = Download::new(&artifact, 1, 1, "/x".into());
+        let mut running = Running::new(download, Box::new(Chunks(vec![])), 0);
+        assert_eq!(running.poll(100 * TIMEOUT_MS), None);
+    }
+
+    #[test]
+    fn a_download_folder_has_the_separator_of_its_system() {
+        let artifact = Artifact {
+            name: "a".into(),
+            ..Artifact::default()
+        };
+        let at = |folder: &str| Download::new(&artifact, 1, 9, folder.into()).target();
+        assert_eq!(at("/x"), "/x/a-9");
+        assert_eq!(at("/"), "/a-9");
+        assert_eq!(at("C:\\x"), "C:\\x\\a-9");
+        assert_eq!(at("C:\\"), "C:\\a-9");
     }
 
     #[test]

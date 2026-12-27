@@ -24,7 +24,8 @@ Watch your GitHub Actions workflow runs, browse their jobs and steps, and read t
   previous error (<kbd>F2</kbd>, <kbd>Shift+F2</kbd>), timestamps and line wrapping. Copy a step or the whole log, or save
   it to a file.
 - **Annotations** of a job, errors first. Click one to open the file at its line.
-- **Artifacts** of a run, with size and expiry. *Download* fetches one with your browser, signed in to GitHub.
+- **Artifacts** of a run, with size and expiry. *Download…* unpacks one into a new folder, named after the artifact and
+  the run's number, in the folder you pick. *Download with Browser* in its right-click menu gets the zip.
 - **Refreshes on its own** every 30 seconds while the tool window is on screen. Finished runs are not asked for again.
 - **Open on GitHub** from the right-click menu of a run, job or step.
 - **GitHub Enterprise Server** works when `gh` is signed in to it.
@@ -61,16 +62,18 @@ Each repository of the project has a tab. A run lists its artifacts and details 
 
 | Capability     | Why                                                                                              |
 |----------------|--------------------------------------------------------------------------------------------------|
-| `process:gh`   | Reads runs, jobs, logs, artifact lists, annotations, and the names of workflows, branches and collaborators for the filters, with your `gh` sign-in. It only runs `gh repo view` and read-only `gh api` requests. The plugin never sees your token. |
+| `process:gh`   | Reads runs, jobs, logs, artifact lists, annotations, and the names of workflows, branches and collaborators for the filters, with your `gh` sign-in. It only runs `gh repo view`, read-only `gh api` requests, and `gh run download` for an artifact you download, which writes to the folder you pick. Nothing on GitHub is changed. The plugin never sees your token. |
 | `project.read` | Finds the project's folder, so that `gh` can tell which repository it belongs to, and opens the files that annotations are about. |
 | `vcs.read`     | Optional. Finds the project's Git repositories and their remotes, for a tab per repository, and the current branch. Without it, only the repository of the project's folder is shown, with all its runs. |
 | `events`       | Optional. Notices a checkout, and a new clone or remote. Without it, they show up after a refresh. |
-| `storage`      | Optional. Remembers the repository you looked at last, each repository's filter, and how you like to read logs. |
+| `storage`      | Optional. Remembers the repository you looked at last, each repository's filter, the folder of your last download, and how you like to read logs. |
 | `clipboard`    | Optional. Copies a log, or a step of it, when you click *Copy* in the log viewer. |
 
 ## Limits
 
 - GitHub serves a job's log only once the job has finished. A running job shows its steps' progress.
+- In a remote project, artifacts are downloaded on the remote machine, but OpenIDEA's dialog shows the folders of yours.
+  Pick one whose path is right on the remote machine, or use *Download with Browser*.
 - The tool window shows the last 3 MB of a longer log, the log viewer all of it. Of logs over 16 MB only the first part
   is loaded, and they can't be saved: open those on GitHub.
 

@@ -88,7 +88,7 @@
 <div id="run" class="pane" hidden></div>
 </div>
 <div id="options" hidden></div>
-<div id="menu" hidden><button data-op="view">Open Log</button><button data-op="open">Open on GitHub</button></div>
+<div id="menu" hidden><button data-op="view">Open Log</button><button data-op="download">Download…</button><button data-op="cancel">Cancel Download</button><button data-op="open">Open on GitHub</button></div>
 <script>
 "use strict";
 const { root, icons } = "{{DATA}}";
@@ -211,8 +211,15 @@ function tabStrip(kind, strip, names, toggle) {
 }
 
 const info = (box, rows) => update(box, rows, () => [
-  el("table", null, ...rows.map(([name, value]) => el("tr", null, el("td", { textContent: name }), el("td", { textContent: value })))),
+  el("table", null, ...rows.map(([name, value]) => el("tr", null, el("td", { textContent: name }), el("td", value.time == null ? { textContent: value } : { textContent: `${localTime(value.time)} (${value.ago})`, title: new Date(value.time).toISOString() })))),
 ]);
+
+/** In the user's time zone, with the year if it isn't this one. */
+function localTime(time) {
+  const date = new Date(time);
+  const year = date.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  return date.toLocaleString(undefined, { year, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
 
 $("#run").append(
   el("div", { className: "tabs", attrs: { role: "tablist" } }),
@@ -225,7 +232,7 @@ $("#run").append(
       el("div", { id: "log", className: "scroll", data: { tab: "log" }, tabIndex: -1 }),
       el("div", { className: "scroll", data: { tab: "annotations" } }),
       el("div", { className: "scroll", data: { tab: "info" } }))),
-  el("div", { className: "scroll", data: { tab: "artifacts" } }),
+  el("div", { className: "scroll", data: { tab: "artifacts" }, attrs: { role: "listbox", "aria-label": "Artifacts" } }),
   el("div", { className: "scroll", data: { tab: "info" } }));
 
 // --- filters: which runs GitHub is asked for
@@ -390,9 +397,11 @@ function draw() {
     tabs.run === "jobs" && count > 1 ? ["Sort by status", run.byStatus, () => post({ op: "sort", by_status: !state.run.byStatus })] : null);
   section(jobs, run.jobs, "No jobs", (items) => tree(jobs, items, (job ?? group)?.key));
   const artifacts = $(":scope > [data-tab=artifacts]", pane);
-  section(artifacts, run.artifacts, "This run has no artifacts.", (items) => update(artifacts, items, () => items.map((a) =>
-    el("div", { className: "row", data: { key: a.key } }, ...label(a), el("span", { className: "spacer" }),
-      a.expired ? null : el("button", { className: "link", textContent: "Download", title: "Download with the browser", onclick: () => post({ op: "open", key: a.key }) })))));
+  section(artifacts, run.artifacts, "This run has no artifacts.", (items) => update(artifacts, items, () => items.map((a, i) =>
+    el("div", { className: "row", tabIndex: i === 0 ? 0 : -1, data: { key: a.key }, attrs: { role: "option" } }, ...label(a), el("span", { className: "spacer" }),
+      a.downloading ? el("span", { className: "detail", textContent: "Downloading…" }) : null,
+      a.downloading ? el("button", { className: "link", textContent: "Cancel", onclick: () => post({ op: "cancel", key: a.key }) })
+        : a.expired ? null : el("button", { className: "link", textContent: "Download…", title: "Download into a folder", onclick: () => post({ op: "download", key: a.key }) })))));
   info($(":scope > [data-tab=info]", pane), run.info);
   if (job) drawJob(job);
   else if (group) drawGroup(group);
@@ -515,6 +524,11 @@ document.addEventListener("keydown", (e) => {
     openLog(logged);
     return;
   }
+  if (e.key === "Enter" && isArtifact(e.target.dataset?.key)) {
+    e.preventDefault();
+    post({ op: "download", key: e.target.dataset.key });
+    return;
+  }
   const row = e.target.closest?.("[role=option], [role=treeitem]");
   // Opens and folds a group, as in the IDE's own trees.
   const open = { ArrowRight: "true", ArrowLeft: "false" }[e.key];
@@ -531,12 +545,20 @@ document.addEventListener("keydown", (e) => {
 });
 
 const hasLog = (key) => /^(job|step):/.test(key ?? "");
+const isArtifact = (key) => /^artifact:/.test(key ?? "");
 const menu = $("#menu");
 document.addEventListener("contextmenu", (e) => {
   const key = e.target.closest?.(".row")?.dataset.key;
   if (!key) return;
   e.preventDefault();
   $("[data-op=view]", menu).hidden = !hasLog(key);
+  const artifact = isArtifact(key) ? state.run?.artifacts.items?.find((a) => a.key === key) : null;
+  $("[data-op=download]", menu).hidden = !artifact || artifact.expired || artifact.downloading;
+  $("[data-op=cancel]", menu).hidden = !artifact?.downloading;
+  const open = $("[data-op=open]", menu);
+  open.textContent = artifact ? "Download with Browser" : "Open on GitHub";
+  open.hidden = !!artifact?.expired;
+  if (![...menu.children].some((button) => !button.hidden)) { menu.hidden = true; return; }
   menu.hidden = false;
   menu.style.left = Math.min(e.clientX, innerWidth - menu.offsetWidth) + "px";
   menu.style.top = Math.min(e.clientY, innerHeight - menu.offsetHeight) + "px";

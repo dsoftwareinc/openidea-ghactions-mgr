@@ -1,6 +1,6 @@
 //! Drives the plugin as the IDE and its page do (draw, messages, timers) with a `gh` made of canned answers.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -18,6 +18,8 @@ type Answer = Result<String, String>;
 struct FakeGh {
     answers: Rc<RefCell<BTreeMap<&'static str, Answer>>>,
     calls: Rc<RefCell<Vec<String>>>,
+    /// Processes that were neither read to their end nor dropped.
+    alive: Rc<Cell<usize>>,
 }
 
 impl FakeGh {
@@ -31,7 +33,21 @@ impl FakeGh {
     }
 }
 
-struct FakeProc(Option<Answer>);
+struct FakeProc(Option<Answer>, Rc<Cell<usize>>);
+
+impl FakeProc {
+    fn new(answer: Option<Answer>, alive: &Rc<Cell<usize>>) -> Self {
+        alive.set(alive.get() + 1);
+        Self(answer, alive.clone())
+    }
+}
+
+/// The IDE ends a process when its handle is dropped.
+impl Drop for FakeProc {
+    fn drop(&mut self) {
+        self.1.set(self.1.get() - 1);
+    }
+}
 
 impl Proc for FakeProc {
     fn poll(&mut self) -> Result<Chunk, Error> {
@@ -67,7 +83,7 @@ impl Spawner for FakeGh {
             .max_by_key(|(k, _)| k.len())
             .map(|(_, a)| a.clone());
         self.calls.borrow_mut().push(args);
-        Ok(Box::new(FakeProc(answer)))
+        Ok(Box::new(FakeProc::new(answer, &self.alive)))
     }
 }
 
@@ -1467,6 +1483,295 @@ fn a_change_in_a_hidden_window_is_looked_at_when_it_is_drawn() {
     assert!(reloaded(&calls), "{calls:?}");
 }
 
+/// The value of a row in a *Run* or *Job* tab.
+fn row(item: &Value, name: &str) -> Option<Value> {
+    let rows = item["info"].as_array().unwrap();
+    rows.iter().find(|r| r[0] == name).map(|r| r[1].clone())
+}
+
+#[test]
+fn a_run_tells_how_many_artifacts_it_has_once_they_are_loaded() {
+    let mut ide = Ide::loaded();
+    ide.send(json!({"op": "run", "id": 1}));
+    assert_eq!(row(&ide.state()["run"], "Artifacts"), None);
+    ide.settle();
+    assert_eq!(row(&ide.state()["run"], "Artifacts"), Some(json!("2")));
+}
+
+#[test]
+fn times_come_with_their_age_for_the_page_to_write_in_local_time() {
+    let mut ide = Ide::loaded();
+    ide.select(1, Some(7));
+    let state = ide.state();
+    let started = row(&state["run"], "Started").unwrap();
+    assert_eq!(started["time"], 1_797_674_400_000_i64);
+    assert!(started["ago"].is_string(), "{started}");
+    assert_eq!(
+        row(&state["job"], "Completed").unwrap()["time"],
+        1_797_674_409_000_i64
+    );
+}
+
+#[test]
+fn a_run_that_never_started_has_no_start() {
+    let mut ide = Ide::new();
+    let runs = run(1, "queued", "", "2026-12-19T10:01:00Z").replace(
+        r#""run_started_at":"2026-12-19T10:00:00Z""#,
+        r#""run_started_at":null"#,
+    );
+    ide.gh.set("actions/runs?", Ok(runs));
+    ide.draw();
+    ide.settle();
+    ide.select(1, None);
+    let run = ide.state()["run"].take();
+    assert_eq!((row(&run, "Started"), row(&run, "Duration")), (None, None));
+}
+
+#[test]
+fn a_job_tells_its_runner_group_attempt_and_commit() {
+    let mut ide = Ide::loaded();
+    let full = job("completed", "failure").replace(
+        r#""runner_name":"""#,
+        r#""runner_name":"box 1","runner_group_name":"Big ones","run_attempt":2,"head_branch":"main","head_sha":"0c8853fe5d5b5ec6""#,
+    );
+    ide.gh.set("runs/1/jobs", Ok(full));
+    ide.select(1, Some(7));
+    let shown = ide.state()["job"].take();
+    assert_eq!(row(&shown, "Runner"), Some(json!("box 1")));
+    assert_eq!(row(&shown, "Runner group"), Some(json!("Big ones")));
+    assert_eq!(row(&shown, "Attempt"), Some(json!("2")));
+    assert_eq!(row(&shown, "Commit"), Some(json!("main @ 0c8853f")));
+}
+
+#[test]
+fn a_job_without_a_runner_has_no_rows_for_one() {
+    let mut ide = Ide::loaded();
+    ide.select(1, Some(7));
+    let shown = ide.state()["job"].take();
+    for name in ["Runner", "Runner group", "Attempt", "Commit"] {
+        assert_eq!(row(&shown, name), None, "GitHub said nothing about it");
+    }
+}
+
+/// Downloading the artifacts of run 1.
+impl Ide {
+    fn with_artifacts() -> Self {
+        let mut ide = Self::with(&["project.read", "process:gh", "storage"]);
+        ide.draw();
+        ide.settle();
+        ide.select(1, None);
+        ide.gh.calls();
+        ide
+    }
+
+    /// The user asks for an artifact, and picks a folder or none.
+    fn download(&mut self, artifact: u64, folder: Option<&str>) {
+        self.mock
+            .answer_next_prompt(folder.map(|f| [f]).as_ref().map(|f| f.as_slice()));
+        self.send(json!({"op": "download", "key": format!("artifact:1:{artifact}")}));
+    }
+
+    fn downloading(&mut self) -> Vec<bool> {
+        let run = self.state()["run"].take();
+        let items = run["artifacts"]["items"].as_array().unwrap();
+        items.iter().map(|a| a["downloading"] == true).collect()
+    }
+}
+
+const DOWNLOAD: &str = "run download 1 --repo github.com/o/r --name app-linux --dir /home/me/get/";
+
+#[test]
+fn an_artifact_is_downloaded_into_a_folder_of_its_own() {
+    let mut ide = Ide::with_artifacts();
+    ide.download(55, Some("/home/me/get"));
+    assert_eq!(ide.gh.calls(), [format!("{DOWNLOAD}app-linux-1")]);
+    assert_eq!(ide.downloading(), [true, false]);
+    assert!(ide.said().is_empty());
+    ide.gh.set("run download", Ok(String::new()));
+    ide.send(json!({"op": "cancel", "key": "artifact:1:55"}));
+    ide.download(55, Some("/home/me/get"));
+    ide.settle();
+    assert_eq!(ide.downloading(), [false, false]);
+    assert_eq!(
+        ide.said().last().unwrap(),
+        &(
+            NotificationLevel::Info,
+            "Downloaded app-linux to /home/me/get/app-linux-1".to_owned()
+        )
+    );
+}
+
+#[test]
+fn no_folder_no_download() {
+    let mut ide = Ide::with_artifacts();
+    ide.download(55, None);
+    assert!(ide.gh.calls().is_empty());
+}
+
+#[test]
+fn a_folder_with_the_files_in_it_is_left_alone() {
+    let mut ide = Ide::with_artifacts();
+    let exists = |file: &str| {
+        Err(format!(
+            "error downloading app-linux: error extracting zip archive: error extracting \"a\": open {file}: file exists"
+        ))
+    };
+    ide.gh
+        .set("get/app-linux-1", exists("/home/me/get/app-linux-1/a"));
+    ide.gh
+        .set("get/app-linux-1_1", exists("/home/me/get/app-linux-1_1/a"));
+    ide.gh.set("get/app-linux-1_2", Ok(String::new()));
+    ide.download(55, Some("/home/me/get/"));
+    ide.settle();
+    let said = ide.said();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(
+        said[0].1,
+        "Downloaded app-linux to /home/me/get/app-linux-1_2"
+    );
+}
+
+#[test]
+fn a_failed_download_names_the_folder() {
+    let mut ide = Ide::with_artifacts();
+    ide.gh.set(
+        "run download",
+        Err(
+            "error downloading app-linux: error extracting zip archive: no space left on device\n"
+                .into(),
+        ),
+    );
+    ide.download(55, Some("/home/me/get"));
+    ide.settle();
+    let (level, text) = ide.said().pop().unwrap();
+    assert_eq!(level, NotificationLevel::Error);
+    assert_eq!(
+        text,
+        "Could not download app-linux: error extracting zip archive: no space left on device. A part of it may be in /home/me/get/app-linux-1."
+    );
+    assert_eq!(ide.downloading(), [false, false], "it can be tried again");
+}
+
+#[test]
+fn an_expired_artifact_is_not_downloaded() {
+    let mut ide = Ide::with_artifacts();
+    ide.download(56, Some("/home/me/get"));
+    assert!(ide.gh.calls().is_empty());
+    assert_eq!(ide.said()[0].1, "old expired on Dec 1.");
+}
+
+#[test]
+fn an_artifact_that_is_gone_says_so() {
+    let mut ide = Ide::with_artifacts();
+    // `gh` passes over what expired since it was listed.
+    ide.gh.set(
+        "run download",
+        Err("no artifact matches any of the names or patterns provided".into()),
+    );
+    ide.download(55, Some("/home/me/get"));
+    ide.settle();
+    let text = ide.said().pop().unwrap().1;
+    assert_eq!(
+        text,
+        "Could not download app-linux: it expired or was deleted on GitHub."
+    );
+}
+
+#[test]
+fn cancelling_a_download_ends_its_process() {
+    let mut ide = Ide::with_artifacts();
+    ide.settle();
+    let before = ide.gh.alive.get();
+    ide.download(55, Some("/home/me/get"));
+    assert_eq!(ide.gh.alive.get(), before + 1);
+    ide.send(json!({"op": "cancel", "key": "artifact:1:55"}));
+    assert_eq!(ide.gh.alive.get(), before);
+    assert_eq!(ide.downloading(), [false, false]);
+    assert_eq!(
+        ide.said().pop().unwrap().1,
+        "Cancelled the download of app-linux. A part of it may be in /home/me/get/app-linux-1."
+    );
+}
+
+#[test]
+fn an_artifact_is_not_downloaded_twice_at_once() {
+    let mut ide = Ide::with_artifacts();
+    ide.download(55, Some("/home/me/get"));
+    ide.gh.calls();
+    ide.send(json!({"op": "download", "key": "artifact:1:55"}));
+    assert!(ide.gh.calls().is_empty());
+    assert_eq!(ide.said()[0].1, "Already downloading app-linux.");
+}
+
+#[test]
+fn dangerous_artifact_names_are_refused() {
+    for name in ["..", "a/b", "a\\\\b"] {
+        let mut ide = Ide::with(&["project.read", "process:gh"]);
+        ide.gh
+            .set("/artifacts", Ok(ARTIFACTS.replace("app-linux", name)));
+        ide.draw();
+        ide.settle();
+        ide.select(1, None);
+        ide.gh.calls();
+        ide.download(55, Some("/home/me/get"));
+        assert!(ide.gh.calls().is_empty(), "{name}");
+        assert_eq!(ide.said()[0].0, NotificationLevel::Error);
+    }
+}
+
+#[test]
+fn a_folder_of_another_system_is_refused() {
+    let mut ide = Ide::with_artifacts();
+    // In a remote project the IDE offers the folders of the user's machine, but `gh` runs on the other one.
+    ide.download(55, Some("C:\\Users\\me"));
+    assert!(ide.gh.calls().is_empty());
+    assert!(
+        ide.said()[0].1.contains("remote machine"),
+        "{:?}",
+        ide.said()
+    );
+}
+
+#[test]
+fn the_download_folder_is_remembered() {
+    let mut ide = Ide::with_artifacts();
+    ide.download(55, Some("/home/me/get"));
+    assert_eq!(
+        host::storage::get("downloads").unwrap().as_deref(),
+        Some("/home/me/get")
+    );
+}
+
+#[test]
+fn downloads_leave_room_for_requests() {
+    let mut ide = Ide::with(&["project.read", "process:gh"]);
+    let many: String = (60..64)
+        .map(|id| format!(r#"{{"id":{id},"name":"a{id}","size_in_bytes":1,"expired":false,"expires_at":null}}"#) + "\n")
+        .collect();
+    ide.gh.set("/artifacts", Ok(many));
+    ide.draw();
+    ide.settle();
+    ide.select(1, None);
+    ide.gh.calls();
+    for id in 60..64 {
+        ide.download(id, Some("/get"));
+    }
+    assert_eq!(ide.gh.calls().len(), 2, "two at a time");
+    assert_eq!(ide.downloading(), [true; 4]);
+    ide.send(json!({"op": "cancel", "key": "artifact:1:63"}));
+    assert!(
+        ide.said().pop().unwrap().1.ends_with("a63."),
+        "nothing was written"
+    );
+    ide.gh.set("run download", Ok(String::new()));
+    ide.send(json!({"op": "cancel", "key": "artifact:1:60"}));
+    let calls = ide.gh.calls();
+    assert!(
+        calls.len() == 1 && calls[0].contains("--name a62"),
+        "{calls:?}"
+    );
+}
+
 /// The real `gh`, on the repository in `GHA_TEST_REPO_DIR`: `cargo test -- --ignored`.
 #[test]
 #[ignore = "needs gh, signed in, and the network"]
@@ -1491,7 +1796,7 @@ fn live() {
             } else {
                 Err(text(out.stderr))
             };
-            Ok(Box::new(FakeProc(Some(answer))))
+            Ok(Box::new(FakeProc::new(Some(answer), &Rc::default())))
         }
     }
     let mut ide = Ide::new();

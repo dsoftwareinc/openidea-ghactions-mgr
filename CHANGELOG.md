@@ -12,6 +12,10 @@
   *clipboard*
 - Logs over 16 MB show their first part instead of nothing
 - *Sort by status* puts running, waiting and failed jobs first
+- *Download…* unpacks an artifact into a new folder where you choose, and can be cancelled. The browser's download is in
+  the right-click menu
+- The details of a job have its runner group, attempt, branch and commit, and those of a run its number of artifacts.
+  Times are in your time zone, with their age
 
 ### 🧰 Maintenance
 

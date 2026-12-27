@@ -58,6 +58,10 @@ pub struct Job {
     pub completed_at: Option<String>,
     pub html_url: Option<String>,
     pub runner_name: Option<String>,
+    pub runner_group_name: Option<String>,
+    pub run_attempt: Option<u64>,
+    pub head_branch: Option<String>,
+    pub head_sha: Option<String>,
     #[serde(default)]
     pub labels: Vec<String>,
     #[serde(default)]
@@ -181,6 +185,15 @@ impl Job {
             now,
         )
     }
+
+    /// `main @ 0c8853f`
+    pub fn commit(&self) -> Option<String> {
+        let sha: String = self.head_sha.as_ref()?.chars().take(7).collect();
+        Some(match &self.head_branch {
+            Some(branch) => format!("{branch} @ {sha}"),
+            None => sha,
+        })
+    }
 }
 
 impl Step {
@@ -211,6 +224,25 @@ impl Artifact {
             },
             None => size,
         }
+    }
+
+    /// `expired on Dec 1`, if it did.
+    pub fn expired(&self, now: Millis) -> Option<String> {
+        let end = self.expires_at.as_deref();
+        if !self.expired && end.and_then(parse_time).is_none_or(|end| end > now) {
+            return None;
+        }
+        Some(
+            end.and_then(month_and_day)
+                .map_or_else(|| "expired".into(), |day| format!("expired on {day}")),
+        )
+    }
+
+    /// Whether a folder can be named after it. The name comes from the workflow.
+    pub fn has_plain_name(&self) -> bool {
+        !matches!(self.name.as_str(), "" | "." | "..")
+            && !self.name.contains(['/', '\\', ':'])
+            && !self.name.contains(char::is_control)
     }
 }
 
@@ -279,6 +311,17 @@ pub fn ago(time: &str, now: Millis) -> Option<String> {
         3600..86_400 => format!("{}h ago", s / 3600),
         _ => format!("{}d ago", s / 86_400),
     })
+}
+
+/// `Dec 1`, in UTC.
+fn month_and_day(time: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    parse_time(time)?;
+    let month: usize = time[5..7].parse().ok()?;
+    let day: u32 = time[8..10].parse().ok()?;
+    Some(format!("{} {day}", MONTHS[month - 1]))
 }
 
 /// Reads GitHub's UTC times: `2026-12-19T21:20:07Z`, with or without a fraction of a second.
