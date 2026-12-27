@@ -501,6 +501,23 @@ fn what_failed_to_load_is_explained_and_tried_again_by_hand() {
     assert!(ide.log().is_some());
 }
 
+/// `gh` before 2.97.0 doesn't know the flag that later ones need to print a log with colors.
+#[test]
+fn an_older_gh_is_asked_for_the_log_without_the_flag() {
+    let mut ide = Ide::loaded();
+    ide.gh.set(
+        "jobs/7/logs --allow-escape-sequences",
+        Err("unknown flag: --allow-escape-sequences\n\nUsage:  gh api <endpoint> [flags]".into()),
+    );
+    ide.select(1, Some(7));
+    let calls = ide.gh.calls();
+    let logs: Vec<_> = calls.iter().filter(|c| c.contains("/logs")).collect();
+    let plain = "api --hostname github.com repos/o/r/actions/jobs/7/logs";
+    assert_eq!(logs, [&format!("{plain} --allow-escape-sequences"), plain]);
+    assert_eq!(ide.state()["job"]["log"], Value::Null);
+    assert!(ide.log().is_some());
+}
+
 /// Running a job again gives it another id.
 #[test]
 fn a_job_that_is_gone_is_no_longer_selected() {

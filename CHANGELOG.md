@@ -13,6 +13,10 @@
 - Logs over 16 MB show their first part instead of nothing
 - *Sort by status* puts running, waiting and failed jobs first
 
+### 🐛 Bug fixes
+
+- Job logs load again with `gh` 2.97.0 and later, which refused to print logs with colors (#1)
+
 ### 🧰 Maintenance
 
 - The plugin's page in the marketplace has an overview, with a link to sponsor its development
