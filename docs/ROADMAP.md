@@ -4,13 +4,13 @@ Every feature in the readme of
 [GitHub Actions Manager for JetBrains IDEs](https://github.com/dsoftwareinc/ghactions-manager), how it can be built on
 OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
 
-**Now:** 0.2.0 is released and listed in OpenIDEA's marketplace. Phase 1 is done and phase 2 in part.
+**Now:** 0.3.0 is released, and the plugin is listed in OpenIDEA's marketplace. Phase 1 is done, phases 2 and 3 in part.
 
 | Version | State | What it has |
 |---|---|---|
 | 0.1.0 | Released 2026-12-23 | Phase 1 |
 | 0.2.0 | Released 2026-12-23 | The first part of phase 2 |
-| Next | Unreleased, on `main` | More of phase 2: jobs in groups, more details, and the log viewer. Of phase 3, downloading artifacts. Groundwork for phases 3 and 5, which nothing in the plugin uses yet, and an overview for the marketplace |
+| 0.3.0 | Released 2026-12-27 | More of phase 2: jobs in groups, more details, and the log viewer. Of phase 3, downloading artifacts. Groundwork for phases 3 and 5, which nothing in the plugin uses yet, and an overview for the marketplace |
 
 ## Differences that shape the plan
 
@@ -27,7 +27,7 @@ OpenIDEA, and in which order. Written for plugin API 1.25 (OpenIDEA 0.1.62).
 Runs → jobs → steps tree, logs by step, failed step first, details of runs and jobs, automatic refresh while visible,
 open on GitHub, settings for the refresh interval and number of runs.
 
-## Phase 2: complete the viewer (released in part, 0.2.0)
+## Phase 2: complete the viewer (released in part, 0.2.0 and 0.3.0)
 
 Released in 0.2.0:
 
@@ -36,7 +36,7 @@ Released in 0.2.0:
 - The selected run's jobs, artifacts and details in tabs, and the selected job's log, annotations and details below them
 - The log as one list of steps that open and close, with errors in color and long lines wrapped
 
-Unreleased:
+Released in 0.3.0:
 
 - Jobs of reusable workflows grouped by the ` / ` in their names, with a combined status per group. As in the JetBrains
   plugin, matrix jobs like `test (3.12)` aren't grouped by their values
@@ -51,12 +51,12 @@ Still to do:
 |---|---|---|
 | Older runs | A “Load more” item at the end of the list; `page=` | Until then, the setting for the number of runs goes up to 100 |
 
-## Phase 3: act on runs (downloading artifacts and groundwork unreleased, 0.3)
+## Phase 3: act on runs (released in part, 0.3.0)
 
 Most go in the right-click menus of the page's runs and jobs, confirmed with `host::confirm` when they can't be undone.
 The readme's “read-only” statement about `process:gh` changes with this phase.
 
-Unreleased: requests that change something on GitHub can be sent. They go ahead of the others and are never retried, the
+In 0.3.0, requests that change something on GitHub can be sent. They go ahead of the others and are never retried, the
 user is told how they went, and the runs are read again after them. No feature uses this yet.
 
 Artifacts can be downloaded into a folder, with `pick_directory` and `gh run download`. It can be cancelled in the list of
@@ -83,12 +83,12 @@ Still to do:
 | Runs of a commit, from the Git log | The runs API's `head_sha` filter | Check first that the Git log menu takes plugin commands in the targeted API |
 | Pull request of a run | `pull_requests` of the run; `open_url` | Opening it in the IDE, and going from a pull request to its runs, have no plugin API |
 
-## Phase 5: workflow files (groundwork unreleased, 0.5)
+## Phase 5: workflow files (groundwork in 0.3.0, the rest 0.5)
 
 Editor `providers` for YAML files under `.github/workflows`. They have 50 ms to answer, so versions are looked up in the
 background and cached in `storage`.
 
-Unreleased: workflow and action files are recognized by their path. No feature uses this yet.
+In 0.3.0, workflow and action files are recognized by their path. No feature uses this yet.
 
 Still to do:
 
