@@ -1,14 +1,22 @@
 {
   "930340541": {
     "name": "dsoftware.ghactions-manager-0.2.0.oiplugin",
-    "downloads": 10
+    "downloads": 59
   },
   "929129627": {
     "name": "dsoftware.ghactions-manager-0.1.0.oiplugin",
-    "downloads": 216
+    "downloads": 302
   },
   "930655004": {
     "name": "dsoftware.ghactions-manager-0.2.0.oiplugin",
     "downloads": 203
+  },
+  "954520737": {
+    "name": "dsoftware.ghactions-manager-0.3.0.oiplugin",
+    "downloads": 8
+  },
+  "955010346": {
+    "name": "dsoftware.ghactions-manager-0.3.0.oiplugin",
+    "downloads": 47
   }
 }
